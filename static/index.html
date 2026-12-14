@@ -190,6 +190,10 @@
   .screen .body.empty { color: #b3bdca; font-size: 16px; font-weight: 500; }
   .screen .okb { display: block; margin: 0 auto 18px; background: linear-gradient(135deg, #1fb57a, #34d399); color: #fff; font-weight: 800;
     border-radius: 999px; padding: 7px 34px; width: max-content; font-size: 14px; box-shadow: 0 6px 14px rgba(31, 181, 122, .3); }
+  .screen .reply-preview { display: flex; align-items: center; gap: 8px; margin: 8px 16px 18px; padding-top: 14px; border-top: 1px dashed var(--line); }
+  .screen .reply-preview .okb { margin: 0; padding: 8px 16px; flex: none; box-shadow: none; }
+  .screen .reply-preview .field { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; color: var(--muted); font-size: 12px; }
+  .screen .reply-preview .send { padding: 8px 12px; border-radius: 999px; background: #e6f3ff; color: #1f6fc0; font-size: 13px; flex: none; }
 
   /* ---------- 列表 ---------- */
   .list { display: flex; flex-direction: column; }
@@ -199,6 +203,9 @@
   .item .meta { font-size: 12.5px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
   .item .meta span { display: inline-flex; align-items: center; gap: 4px; }
   .item .txt { margin-top: 3px; word-break: break-all; white-space: pre-line; }
+  .item .screen-reply { margin-top: 10px; padding: 10px 12px; border-left: 3px solid var(--acc); background: #effaf5; border-radius: 0 10px 10px 0; }
+  .item .screen-reply .reply-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; color: #128a5b; font-size: 12.5px; }
+  .item .screen-reply .reply-text { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.6; }
   .kind { width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center; flex: none; }
   .tag { padding: 1px 9px; border-radius: 99px; font-size: 12px; font-weight: 700; }
   .st-acked { background: #e2f7ee; color: #128a5b; }
@@ -311,6 +318,8 @@
   .rcpt .ts { font-size: 12.5px; color: var(--muted); }
   .rcpt.wait .ti { background: #cbd3dc; } .rcpt.sent .ti { background: #3b9cf5; }
   .rcpt.ok { background: #effbf5; border-color: #bfeedd; } .rcpt.ok .ti { background: #1fb57a; animation: pop .3s ease; }
+  .rcpt.reply { background: #effbf5; border-color: #bfeedd; } .rcpt.reply .ti { background: #16a571; }
+  .rcpt.reply .ts { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 4.5em; overflow: hidden; }
   .rcpt.warn { background: #fff8e6; border-color: #fde6b0; } .rcpt.warn .ti { background: #f5a524; }
   .rcpt .x { margin-left: 4px; color: #b3bdca; font-size: 18px; padding: 0 4px; }
   @media (max-width: 900px) { .rcpt { right: 12px; bottom: calc(84px + env(safe-area-inset-bottom)); } }
@@ -584,11 +593,11 @@
 
           <div>
             <div class="card">
-              <div class="ctitle"><div class="ib"><svg class="i"><use href="#i-board"/></svg></div><div><h2>大屏预览</h2><div class="sub">教室里将看到的样子</div></div></div>
+              <div class="ctitle"><div class="ib"><svg class="i"><use href="#i-board"/></svg></div><div><h2>大屏端预览</h2><div class="sub">学生可点“收到”，也可以打字回复老师</div></div></div>
               <div class="screen">
                 <div class="band"><span class="ib"><svg class="i sm"><use href="#i-call"/></svg></span><span>老师喊话</span><span class="t" id="pvHead"></span></div>
                 <div class="body empty" id="preview">请先选择学生</div>
-                <span class="okb">收到</span>
+                <div class="reply-preview" aria-label="大屏端回复栏预览"><span class="okb">收到</span><span class="field">打字回复老师…</span><span class="send">发送</span></div>
               </div>
               <p class="me" id="pvMode" style="margin:14px 0 0;white-space:normal"></p>
               <button class="btn primary big" id="sendBtn" style="margin-top:14px" disabled><svg class="i"><use href="#i-send"/></svg>发送</button>
@@ -636,14 +645,22 @@
         </div>
         <div class="grid2" style="margin-top:20px">
           <div class="card">
-            <div class="ctitle"><div class="ib" style="background:#fff3e2;color:#e8902a"><svg class="i"><use href="#i-study"/></svg></div><div><h2>早读内容</h2><div class="sub" id="mrSub">到了早读时间，大屏会整屏显示</div></div></div>
-            <div class="sec"><div class="label"><svg class="i sm"><use href="#i-cal"/></svg>哪天的早读</div><div class="chips" id="mrDays"></div></div>
+            <div class="ctitle"><div class="ib" style="background:#fff3e2;color:#e8902a"><svg class="i"><use href="#i-study"/></svg></div><div><h2>早读 / 自习安排</h2><div class="sub" id="mrSub">到了早读时间，大屏会整屏显示</div></div></div>
+            <div class="sec"><div class="label"><svg class="i sm"><use href="#i-clock"/></svg>时段</div><div class="chips" id="mrSlots"></div></div>
+            <div class="sec"><div class="label"><svg class="i sm"><use href="#i-cal"/></svg>哪一天</div>
+              <div class="row" style="flex-wrap:wrap;gap:8px;align-items:center"><div class="chips" id="mrDays"></div>
+                <input class="input" type="date" id="mrDatePick" style="width:auto;padding:6px 10px;font-size:13.5px" title="也可以选其他日期"></div></div>
             <div class="sec"><div class="label">科目</div><div class="chips" id="mrSubjects"></div></div>
-            <div class="sec"><div class="label">早读内容</div><textarea class="input" id="mrContent" maxlength="200" placeholder="如：背诵《劝学》第 2、3 段"></textarea></div>
-            <button class="btn primary big" id="mrAdd" style="margin-top:16px"><svg class="i"><use href="#i-check"/></svg>添加</button>
+            <div class="sec"><div class="label" id="mrContentLbl">安排内容</div><textarea class="input" id="mrContent" maxlength="200" placeholder="如：背诵《劝学》第 2、3 段"></textarea></div>
+            <div class="bc-wrap hidden" id="bcMrWrap">
+              <label class="switch"><input type="checkbox" id="bcMrOn"><span class="track"></span>同时安排到多个班</label>
+              <div class="hidden" id="bcMrBox"></div>
+            </div>
+            <button class="btn primary big" id="mrAdd" style="margin-top:16px"><svg class="i"><use href="#i-check"/></svg><span>添加</span></button>
+            <div class="row hidden" id="mrEditBar" style="margin-top:10px;gap:8px;align-items:center;flex-wrap:wrap"><span class="me">正在修改安排</span><button class="btn ghost sm" type="button" id="mrCancel">不改了</button><button class="btn ghost sm" type="button" id="mrDel" style="color:#ef5a5a">删除这条</button></div>
           </div>
           <div class="card">
-            <div class="ctitle"><div class="ib" style="background:#fff3e2;color:#e8902a"><svg class="i"><use href="#i-clock"/></svg></div><div><h2>早读安排</h2><div class="sub" id="mrTime"></div></div></div>
+            <div class="ctitle"><div class="ib" style="background:#fff3e2;color:#e8902a"><svg class="i"><use href="#i-clock"/></svg></div><div><h2>近期早读与自习安排</h2><div class="sub" id="mrTime"></div></div></div>
             <div id="mrList"></div>
             <div id="mrTimeBox" class="hidden" style="margin-top:14px;padding-top:12px;border-top:1px dashed var(--line)">
               <div class="label">早读时间（班主任可改）</div>
@@ -784,13 +801,14 @@
             <div class="sec"><div class="label">已上传的听力任务（近 7 天）</div><div id="ltList"></div></div>
           </div>
           <div class="card" id="fileCard" style="margin-top:20px">
-            <div class="ctitle"><div class="ib"><svg class="i"><use href="#i-file"/></svg></div><div><h2>发文件到大屏</h2><div class="sub">Word、PDF、PPT、Excel、网页、图片、视频，大屏上点"打开"就能放</div></div></div>
+            <div class="ctitle"><div class="ib"><svg class="i"><use href="#i-file"/></svg></div><div><h2>发文件到大屏</h2><div class="sub">图片默认直接在大屏弹出大图；Word、PDF、PPT、Excel、网页、视频点"打开"就能放</div></div></div>
             <div class="bc-wrap hidden" id="bcFileWrap" style="margin:0 0 14px">
               <label class="switch"><input type="checkbox" id="bcFileOn"><span class="track"></span>同时发到多个班</label>
               <div class="hidden" id="bcFileBox"></div>
             </div>
-            <label class="drop" id="fileDrop"><div id="fileInner"><svg class="i lg" style="width:36px;height:36px"><use href="#i-file"/></svg><div style="margin-top:6px">点这里选文件</div><div class="me" id="fileDropHint" style="justify-content:center">电脑上也可以把文件拖到这里</div></div>
+            <label class="drop" id="fileDrop"><div id="fileInner"><svg class="i lg" style="width:36px;height:36px"><use href="#i-file"/></svg><div style="margin-top:6px">点这里选文件或图片</div><div class="me" id="fileDropHint" style="justify-content:center">电脑上也可以把文件拖到这里</div></div>
               <input type="file" id="fileInput"></label>
+            <label class="switch" style="margin-top:12px;display:flex"><input type="checkbox" id="fileImgDirect" checked><span class="track"></span>图片直接在大屏弹出大图（同时存到桌面「班级文件」）</label>
             <div id="fileProg" class="hidden" style="margin-top:12px"><div style="height:10px;border-radius:99px;background:var(--soft);overflow:hidden"><div id="fileBar" style="height:100%;width:0;background:var(--acc,#16a571);transition:width .2s"></div></div><div class="me" id="fileProgTxt" style="margin-top:6px"></div></div>
             <div class="me" style="white-space:normal;margin-top:10px;line-height:1.7">最大 50MB，保留 7 天。一体机下载好后存在桌面「班级文件」里。网页要是单个 .html 文件，用浏览器打开。<br>📱 苹果手机发微信里的文件：先在微信里打开文件 → ··· →「用其他应用打开」→「存储到文件」，再回来选。</div>
             <div class="sec"><div class="label">最近发的文件</div><div class="list" id="fileList"></div></div>
@@ -876,9 +894,55 @@
             </div>
             <button class="btn primary big" id="bdSave" style="margin-top:20px"><svg class="i"><use href="#i-save"/></svg>保存</button>
           </div>
-          <div class="card">
-            <div class="ctitle"><div class="ib"><svg class="i"><use href="#i-board"/></svg></div><div><h2>待机页预览</h2><div class="sub">今日作业会自动显示</div></div></div>
-            <div class="board-mini" id="bdPreview"></div>
+          <div>
+            <div class="card">
+              <div class="ctitle"><div class="ib"><svg class="i"><use href="#i-board"/></svg></div><div><h2>待机页预览</h2><div class="sub">今日作业会自动显示</div></div></div>
+              <div class="board-mini" id="bdPreview"></div>
+            </div>
+            <div class="card" id="pboxCard" style="margin-top:20px">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px">
+                <div style="display:flex;align-items:center;gap:10px;min-width:0">
+                  <div class="ib" style="width:38px;height:38px;border-radius:12px;display:grid;place-items:center;background:var(--acc-soft);color:var(--acc-ink);flex:none"><svg class="i"><use href="#i-call"/></svg></div>
+                  <h2 style="margin:0;font-size:17px;white-space:nowrap">家长留言便签</h2>
+                </div>
+                <label class="switch" title="开启或关闭本班家长留言便签" style="flex:none"><input type="checkbox" id="pbOn"><span class="track"></span></label>
+              </div>
+              <div class="me" style="display:block;white-space:normal;line-height:1.55;margin-bottom:14px">家长扫码留短通知，白天上课和考试绝不打扰，下课后在看板或屏幕角落显示</div>
+              <div id="pbOffTip" class="me" style="display:block;white-space:normal;line-height:1.6">当前已关闭。打开后会生成本班专属二维码和 4 位口令，家长需核对口令与孩子姓名才能发便签（不暴露全班名单）。</div>
+              <div id="pbBody" class="hidden">
+                <div id="pbNoRoster" class="hidden" style="background:#fff7e6;border:1px solid #fcd34d;color:#92400e;border-radius:12px;padding:9px 12px;font-size:13px;margin-bottom:12px">⚠️ 本班还没有学生名单，请先到「班级管理」导入学生名单，家长才能核对孩子姓名。</div>
+                <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;background:var(--soft);border:1px solid var(--line);border-radius:16px;padding:13px 14px">
+                  <img id="pbQr" alt="家长留言二维码" style="width:108px;height:108px;border-radius:12px;background:#fff;padding:4px;border:1px solid var(--line);flex:none">
+                  <div style="flex:1;min-width:170px">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                      <span style="font-size:13px;color:var(--muted);white-space:nowrap">本班 4 位口令</span>
+                      <b id="pbCode" style="font-size:21px;letter-spacing:3px;color:var(--acc-ink);background:var(--acc-soft);padding:2px 10px;border-radius:8px;font-variant-numeric:tabular-nums">----</b>
+                    </div>
+                    <div class="me" style="display:block;white-space:normal;margin-top:6px;font-size:12.5px;line-height:1.5">把二维码和口令发到家长群；外人不知口令和学生姓名无法提交。</div>
+                    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px">
+                      <button class="btn soft sm" type="button" id="pbCopy">复制群通知</button>
+                      <button class="btn soft sm" type="button" id="pbSaveCard">保存二维码卡</button>
+                      <button class="btn ghost sm" type="button" id="pbRotate">更换口令</button>
+                    </div>
+                  </div>
+                </div>
+                <div id="pbPubBox" class="hidden" style="margin-top:10px;padding:10px 12px;border-radius:12px;background:var(--soft);border:1px solid var(--line)">
+                  <div style="font-size:12.5px;font-weight:700;color:var(--text);margin-bottom:6px">🌐 外网访问地址（选填，用于局域网配合 Cloudflare 等内网穿透生成公网家长码）</div>
+                  <div class="row" style="gap:6px;flex-wrap:wrap">
+                    <input class="input grow" id="pbPubUrl" maxlength="120" placeholder="如 https://你的穿透域名（留空则用当前网址）" style="padding:7px 10px;font-size:13px">
+                    <button class="btn soft sm" type="button" id="pbPubSave">保存地址</button>
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin-top:16px;margin-bottom:10px">
+                  <span style="font-weight:700;font-size:14.5px;white-space:nowrap">今日家长留言</span>
+                  <span class="me" id="pbStat" style="white-space:nowrap"></span>
+                  <span style="flex:1"></span>
+                  <button class="btn ghost sm" type="button" id="pbRefresh" style="white-space:nowrap">刷新</button>
+                  <button class="btn ghost sm" type="button" id="pbResetTok" style="color:var(--muted);white-space:nowrap">重置二维码</button>
+                </div>
+                <div class="list" id="pbList"></div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -1219,10 +1283,11 @@ function offlineOk(path, body) {  // 大屏没连上时先问一下老师
 }
 
 // ---------- 多班同发（喊话 / 定时提醒 / 布置作业 / 大屏留言 / 发文件 / 平时听力） ----------
-const BC_SCOPES = ['call', 'hw', 'note', 'file', 'listen'];
+const BC_SCOPES = ['call', 'hw', 'mr', 'note', 'file', 'listen'];
 const BC_EL = {
   call: { wrap: '#bcCallToggleWrap', cb: '#bcCallOn', box: '#bcCallBox' },
   hw: { wrap: '#bcHwWrap', cb: '#bcHwOn', box: '#bcHwBox' },
+  mr: { wrap: '#bcMrWrap', cb: '#bcMrOn', box: '#bcMrBox' },
   note: { wrap: '#bcNoteWrap', cb: '#bcNoteOn', box: '#bcNoteBox' },
   file: { wrap: '#bcFileWrap', cb: '#bcFileOn', box: '#bcFileBox' },
   listen: { wrap: '#bcListenWrap', cb: '#bcListenOn', box: '#bcListenBox' },
@@ -1230,6 +1295,7 @@ const BC_EL = {
 S.bc = {
   call: { on: false, set: new Set(), filter: '' },
   hw: { on: false, set: new Set(), filter: '' },
+  mr: { on: false, set: new Set(), filter: '' },
   note: { on: false, set: new Set(), filter: '' },
   file: { on: false, set: new Set(), filter: '' },
   listen: { on: false, set: new Set(), filter: '' },
@@ -1268,7 +1334,7 @@ function bcSyncVisibility() {
   const ok = canBroadcast();
   BC_SCOPES.forEach(sc => {
     const el = BC_EL[sc];
-    const hide = !ok || (sc === 'note' && !!S.ntEdit) || (sc === 'hw' && !!S.hwEdit) || (sc === 'listen' && !!D.public);
+    const hide = !ok || (sc === 'note' && !!S.ntEdit) || (sc === 'hw' && !!S.hwEdit) || (sc === 'mr' && !!S.mrEdit) || (sc === 'listen' && !!D.public);
     if ($(el.wrap)) $(el.wrap).classList.toggle('hidden', hide);
     if (!ok) S.bc[sc].on = false;
     if ($(el.cb)) $(el.cb).checked = !!S.bc[sc].on;
@@ -1286,6 +1352,13 @@ function bcSyncActionUI(scope) {
     if (btn) {
       btn.disabled = !!S.hwSaving || (st.on && !targets.length);
       btn.lastChild.textContent = st.on && targets.length > 1 ? `同时布置到 ${targets.length} 个班` : '布置';
+    }
+  } else if (scope === 'mr' && !S.mrEdit) {
+    const btn = $('#mrAdd');
+    if (btn) {
+      btn.disabled = !!S.mrSaving || (st.on && !targets.length);
+      const sp = btn.querySelector('span') || btn.lastChild;
+      if (sp) sp.textContent = st.on && targets.length > 1 ? `同时安排到 ${targets.length} 个班` : '添加';
     }
   } else if (scope === 'note' && !S.ntEdit) {
     const btn = $('#ntAdd');
@@ -1325,7 +1398,7 @@ function renderBcListOnly(scope) {
 function renderBc(scope) {
   const st = S.bc[scope], el = BC_EL[scope], box = $(el.box);
   if (!box) return;
-  const hide = !canBroadcast() || !st.on || (scope === 'note' && !!S.ntEdit) || (scope === 'hw' && !!S.hwEdit) || (scope === 'listen' && !!D.public);
+  const hide = !canBroadcast() || !st.on || (scope === 'note' && !!S.ntEdit) || (scope === 'hw' && !!S.hwEdit) || (scope === 'mr' && !!S.mrEdit) || (scope === 'listen' && !!D.public);
   box.classList.toggle('hidden', hide);
   if (!hide) {
     const prevScroll = box.querySelector('.bc-list')?.scrollTop || 0;
@@ -1455,7 +1528,7 @@ function resetSessionState(keepClassMask) {
   $$('.mask').forEach(m => { if (!(keepClassMask && m.id === 'classMask')) m.classList.add('hidden'); });
   if (typeof closeBcConfirm === 'function') closeBcConfirm(false);
   if (S.ltXhr) { try { S.ltXhr.abort(); } catch {} S.ltXhr = null; }
-  S.sessionGen = (S.sessionGen || 0) + 1; S.bdSaving = false; S.hwSaving = false;
+  S.sessionGen = (S.sessionGen || 0) + 1; S.bdSaving = false; S.hwSaving = false; S.replySeen = null;
   S.boardLoadedCls = ''; S.schLoadedCls = ''; S.exDeletedPlaying = false;
   S.schSeq = (S.schSeq || 0) + 1; S.bdSeq = (S.bdSeq || 0) + 1; S.pvSeq = (S.pvSeq || 0) + 1; S.dutySeq = (S.dutySeq || 0) + 1;
   S.ltUpSeq = (S.ltUpSeq || 0) + 1; S.ltDraftSeq = (S.ltDraftSeq || 0) + 1;
@@ -1504,6 +1577,7 @@ function downloadUrlShortcut(url, isAdminPure) {
 async function start(keepClassMask) {
   try { D = await api('/api/classes'); } catch { return; }
   resetSessionState(keepClassMask);
+  S.replySeen = null;
   S.exAudioEnabled = !D.public;
   $('#loginView').classList.add('hidden'); $('#appView').classList.remove('hidden');
   me = D.me || me; store.set('cc_name', me); $('#me').textContent = me;
@@ -1969,7 +2043,7 @@ async function saveTimed() {  // 定时 + 重复：存成定时提醒
 
 // ---------- 作业 ----------
 async function loadHomework() {
-  syncChips(); renderBc('hw'); loadMorning(); loadNotes();
+  syncChips(); renderBc('hw'); renderBc('mr'); loadMorning(); loadNotes();
   $('#hwDate').textContent = new Date().toLocaleDateString('zh-CN', { ...BJ, month: 'long', day: 'numeric', weekday: 'long' });
   try {
     const r = await api('/api/homework?class=' + encodeURIComponent(S.cls));
@@ -2057,34 +2131,149 @@ function editNote(n) {  // 修改：填回上面的输入框；null = 不改了
   if (n) { $('#ntText').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('#ntText').focus(); }
 }
 
-// ---------- 早读 ----------
-let mrData = null;
-S.mrSubject = '语文'; S.mrDay = null;
+// ---------- 早读 / 自习安排 ----------
+let mrData = null, mrItemsFlat = [];
+const MR_SLOTS_DEF = [['morning', '早读'], ['day', '白天自习'], ['eve1', '晚自习1'], ['eve2', '晚自习2'], ['eve3', '晚自习3'], ['eve', '晚自习']];
+const MR_SLOT_STYLE = {
+  morning: ['#fff3e2', '#d97706'],
+  day: ['#e0f2fe', '#0369a1'],
+  eve1: ['#ede9fe', '#6d28d9'],
+  eve2: ['#ede9fe', '#6d28d9'],
+  eve3: ['#ede9fe', '#6d28d9'],
+  eve: ['#e0e7ff', '#4338ca'],
+};
+S.mrSubject = '语文'; S.mrSlot = 'morning'; S.mrDate = ''; S.mrEdit = null; S.mrSaving = false;
+function mrSlotLabel(sl) {
+  const found = ((mrData && mrData.slots) || MR_SLOTS_DEF.map(([id, label]) => ({ id, label }))).find(x => x.id === sl);
+  return found ? found.label : '早读';
+}
+function mrDateText(d, todayStr, qdates) {
+  if (!d) return '';
+  const wd = `周${DAYS[(new Date(d + 'T00:00:00Z').getUTCDay() + 6) % 7]}`;
+  const md = `${+d.slice(5, 7)}/${+d.slice(8)}`;
+  if (d === todayStr) return `今天（${md} ${wd}）`;
+  const diff = Math.round((new Date(d + 'T00:00:00Z') - new Date(todayStr + 'T00:00:00Z')) / 864e5);
+  if (diff === 1) return `明天（${md} ${wd}）`;
+  if (diff === 2) return `后天（${md} ${wd}）`;
+  if (qdates && qdates[1] === d) return `下个上学日（${md} ${wd}）`;
+  return `${+d.slice(5, 7)}月${+d.slice(8)}日（${wd}）`;
+}
+function syncMorningFormUI() {
+  const isMorning = S.mrSlot === 'morning';
+  const lbl = mrSlotLabel(S.mrSlot);
+  if ($('#mrSub')) $('#mrSub').textContent = isMorning ? '到了早读时间，大屏会整屏显示' : '自动显示在当天的白天看板和晚自习看板上';
+  if ($('#mrContentLbl')) $('#mrContentLbl').textContent = `${lbl}内容`;
+  if ($('#mrContent')) $('#mrContent').placeholder = isMorning ? '如：背诵《劝学》第 2、3 段' : '如：完成《电磁感应》限时训练（40分钟），下课课代表收';
+  $$('[data-mrslot]').forEach(b => b.classList.toggle('on', b.dataset.mrslot === S.mrSlot));
+  $$('[data-mrdate]').forEach(b => b.classList.toggle('on', b.dataset.mrdate === S.mrDate));
+  $$('[data-mrsubj]').forEach(b => b.classList.toggle('on', b.dataset.mrsubj === S.mrSubject));
+  if ($('#mrDatePick')) $('#mrDatePick').value = S.mrDate || '';
+}
+function renderMorningControls() {
+  if (!mrData) return;
+  const slots = mrData.slots || MR_SLOTS_DEF.map(([id, label]) => ({ id, label }));
+  $('#mrSlots').innerHTML = slots.map(s => `<button type="button" class="chip ${s.id === S.mrSlot ? 'on' : ''}" data-mrslot="${esc(s.id)}">${esc(s.label)}</button>`).join('');
+  const qdates = (mrData.quick_dates && mrData.quick_dates.length ? mrData.quick_dates : mrData.days.map(d => d.date)).slice(0, 3);
+  const showDates = S.mrDate && !qdates.includes(S.mrDate) ? [...qdates, S.mrDate] : qdates;
+  $('#mrDays').innerHTML = showDates.map(d => `<button type="button" class="chip ${d === S.mrDate ? 'on' : ''}" data-mrdate="${esc(d)}">${esc(mrDateText(d, mrData.today, qdates))}</button>`).join('');
+  if ($('#mrDatePick')) {
+    $('#mrDatePick').min = mrData.today || bjToday();
+    const maxD = new Date(Date.now() + (60 * 86400 + 8 * 3600) * 1000).toISOString().slice(0, 10);
+    $('#mrDatePick').max = maxD;
+    $('#mrDatePick').value = S.mrDate;
+  }
+  if (!subjOf().includes(S.mrSubject)) S.mrSubject = subjOf()[0] || '语文';
+  $('#mrSubjects').innerHTML = subjOf().map(x => `<button type="button" class="chip ${x === S.mrSubject ? 'on' : ''}" data-mrsubj="${esc(x)}">${esc(x)}</button>`).join('');
+  syncMorningFormUI();
+}
 async function loadMorning() {
+  renderBc('mr');
   try { mrData = await api('/api/morning?class=' + encodeURIComponent(S.cls)); } catch { return; }
-  if (S.mrDay === null) S.mrDay = +new Date().toLocaleString('en-US', { ...BJ, hour: 'numeric', hour12: false }) >= 12 ? 1 : 0;  // 中午以后默认布置明天的
-  const label = (d, i) => (i === 0 ? '今天' : '明天') + `（${+d.slice(5, 7)}/${+d.slice(8)} 周${DAYS[(new Date(d).getUTCDay() + 6) % 7]}）`;
-  $('#mrDays').innerHTML = mrData.days.map((d, i) => `<button class="chip ${i === S.mrDay ? 'on' : ''}" data-mrday="${i}">${label(d.date, i)}</button>`).join('');
-  if (!subjOf().includes(S.mrSubject)) S.mrSubject = subjOf()[0];
-  $('#mrSubjects').innerHTML = subjOf().map(x => `<button class="chip ${x === S.mrSubject ? 'on' : ''}" data-mrsubj="${esc(x)}">${esc(x)}</button>`).join('');
-  $('#mrTime').textContent = `早读时间 ${mrData.start}–${mrData.end}` + (mrData.custom ? '' : '（第一节课前 40 分钟）');
+  const qdates = mrData.quick_dates && mrData.quick_dates.length ? mrData.quick_dates : mrData.days.map(d => d.date);
+  if (!S.mrDate || S.mrDate < (mrData.today || '')) {
+    const afternoon = +new Date().toLocaleString('en-US', { ...BJ, hour: 'numeric', hour12: false }) >= 12;
+    S.mrDate = (S.mrSlot === 'morning' && afternoon && qdates[1]) ? qdates[1] : (qdates[0] || bjToday());
+  }
+  renderMorningControls();
+  $('#mrTime').textContent = `早读整屏时间 ${mrData.start}–${mrData.end}` + (mrData.custom ? '' : '（第一节课前 40 分钟）') + ' · 自习安排自动上看板';
   const head = D.admin || (D.roles || {})[S.cls] === 'head';
   $('#mrTimeBox').classList.toggle('hidden', !head);
   $('#mrStart').value = mrData.start; $('#mrEnd').value = mrData.end;
-  $('#mrList').innerHTML = mrData.days.map((d, i) => `<div class="label" style="margin:${i ? 14 : 0}px 0 6px;font-weight:700">${label(d.date, i)}</div>`
-    + (d.items.map(m => { const c = SUBJ_COLOR[m.subject] || '#e8902a';
-      return `<div class="item"><span class="subj" style="background:${c}1a;color:${c}">${esc(m.subject)}</span>
-        <div class="main"><div class="txt" style="margin:0;font-weight:600;white-space:pre-wrap;word-break:normal;overflow-wrap:break-word">${esc(m.content)}</div>
-        <div class="meta"><span>${ic('user', 'sm')}${esc(m.teacher)}</span></div></div>
-        <button class="btn ghost sm" data-mrdel="${m.id}" title="删除">${ic('trash', 'sm')}</button></div>`; }).join('') || `<div class="me" style="padding:4px 0">还没有</div>`)).join('');
+  mrItemsFlat = [];
+  mrData.days.forEach(d => (d.items || []).forEach(m => mrItemsFlat.push(m)));
+  const shownDays = mrData.days.filter((d, i) => i < 2 || (d.items && d.items.length));
+  $('#mrList').innerHTML = shownDays.map((d, i) => `<div class="label" style="margin:${i ? 14 : 0}px 0 6px;font-weight:700">${esc(mrDateText(d.date, mrData.today, qdates))}</div>`
+    + ((d.items || []).map(m => {
+      const c = SUBJ_COLOR[m.subject] || '#e8902a';
+      const [sbg, sfg] = MR_SLOT_STYLE[m.slot] || MR_SLOT_STYLE.morning;
+      return `<div class="item" ${m.can_edit ? `data-editmr="${m.id}" style="cursor:pointer"` : ''}>
+        <span class="subj" style="background:${c}1a;color:${c}">${esc(m.subject)}</span>
+        <div class="main"><div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:2px">
+          <span class="tag" style="background:${sbg};color:${sfg}">${esc(m.slot_label || mrSlotLabel(m.slot))}</span>
+          <span class="txt" style="margin:0;font-weight:600;white-space:pre-wrap;word-break:normal;overflow-wrap:break-word">${esc(m.content)}</span></div>
+          <div class="meta"><span>${ic('user', 'sm')}${esc(m.teacher)}</span>${m.can_edit ? '<span>点一下可修改</span>' : ''}</div></div>
+        ${m.can_edit ? `<button class="btn ghost sm" data-mrdel="${m.id}" title="删除">${ic('trash', 'sm')}</button>` : ''}</div>`;
+    }).join('') || `<div class="me" style="padding:4px 0">还没有安排</div>`)).join('');
+}
+function editMorning(m) {
+  S.mrEdit = m ? m.id : null;
+  if (m) {
+    S.mrSlot = m.slot || 'morning';
+    S.mrDate = m.date || S.mrDate;
+    S.mrSubject = m.subject || S.mrSubject;
+    $('#mrContent').value = m.content || '';
+  } else {
+    $('#mrContent').value = '';
+  }
+  renderMorningControls();
+  const sp = $('#mrAdd').querySelector('span') || $('#mrAdd').lastChild;
+  if (sp) sp.textContent = m ? '保存修改' : '添加';
+  $('#mrAdd').disabled = false;
+  $('#mrEditBar').classList.toggle('hidden', !m);
+  bcSyncVisibility();
+  if (m) { $('#mrContent').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('#mrContent').focus(); }
 }
 async function addMorning() {
+  if (S.mrSaving) return;
   const content = $('#mrContent').value.trim();
-  if (!content) return toast('请填写早读内容');
+  const slotLbl = mrSlotLabel(S.mrSlot);
+  if (!content) return toast(`请填写${slotLbl}内容`);
+  if (!S.mrDate) return toast('请选择日期');
+  const sessGen = S.sessionGen || 0, reqTok = token;
+  if (S.mrEdit) {
+    S.mrSaving = true; $('#mrAdd').disabled = true;
+    try {
+      await api('/api/morning/edit', { id: S.mrEdit, date: S.mrDate, slot: S.mrSlot, subject: S.mrSubject, content });
+      if ((S.sessionGen || 0) !== sessGen || token !== reqTok) return;
+      toast('已修改 ✓ 大屏看板一分钟内自动更新');
+      editMorning(null); loadMorning();
+    } catch (e) { if ((S.sessionGen || 0) === sessGen && token === reqTok) toast(e.message); }
+    finally { if ((S.sessionGen || 0) === sessGen && token === reqTok) { S.mrSaving = false; $('#mrAdd').disabled = false; bcSyncActionUI('mr'); } }
+    return;
+  }
+  const targets = bcTargets('mr');
+  if (!targets.length) return toast('请至少选择一个班级');
+  if (targets.length > 1) {
+    const qdates = mrData && mrData.quick_dates ? mrData.quick_dates : [];
+    const ok = await confirmBroadcast({
+      title: `确认同时添加${slotLbl}安排`, targets, body: content,
+      badges: [{ text: mrDateText(S.mrDate, (mrData && mrData.today) || bjToday(), qdates) }, { text: `时段：${slotLbl}` }, { text: `科目：${S.mrSubject}` }],
+      note: S.mrSlot === 'morning' ? '到了早读时间各班大屏会整屏显示，后续可按班单独修改。' : '将自动显示在各班当天的白天看板与晚自习看板上，后续可按班单独修改。',
+    });
+    if (!ok || (S.sessionGen || 0) !== sessGen || token !== reqTok) return;
+  }
+  S.mrSaving = true; bcSyncActionUI('mr');
   try {
-    await api('/api/morning/add', { class: S.cls, date: mrData.days[S.mrDay].date, subject: S.mrSubject, content });
-    toast('已添加 ✓ 到了早读时间大屏会显示'); $('#mrContent').value = ''; loadMorning();
-  } catch (e) { toast(e.message); }
+    const r = await api('/api/morning/add', targets.length > 1
+      ? { classes: targets, date: S.mrDate, slot: S.mrSlot, subject: S.mrSubject, content }
+      : { class: targets[0], date: S.mrDate, slot: S.mrSlot, subject: S.mrSubject, content });
+    if ((S.sessionGen || 0) !== sessGen || token !== reqTok) return;
+    if (S.bc.mr.on) bcSetOn('mr', false);
+    const tipWhere = S.mrSlot === 'morning' ? '到了早读时间大屏会显示' : '当天看板会自动显示';
+    toast(targets.length > 1 ? `已同时给 ${r.count || targets.length} 个班添加${slotLbl}安排 ✓` : `已添加${slotLbl}安排 ✓ ${tipWhere}`);
+    $('#mrContent').value = ''; loadMorning();
+  } catch (e) { if ((S.sessionGen || 0) === sessGen && token === reqTok) toast(e.message); }
+  finally { if ((S.sessionGen || 0) === sessGen && token === reqTok) { S.mrSaving = false; bcSyncActionUI('mr'); } }
 }
 function collectLine(h) {
   const c = h.collect;
@@ -2891,6 +3080,7 @@ async function loadBoard() {
   const seq = (S.bdSeq = (S.bdSeq || 0) + 1);
   S.boardLoadedCls = ''; syncBoardSaveBtns();
   loadSchedule();
+  loadParentBox();
   let stRes;
   try { stRes = await api('/api/settings?class=' + encodeURIComponent(reqCls)); }
   catch {
@@ -2939,12 +3129,24 @@ async function renderBoardPreview() {
   const reqCls = S.cls, reqGen = S.sessionGen || 0, reqTok = token;
   const seq = (S.pvSeq = (S.pvSeq || 0) + 1);
   const now = new Date(), cds = readCd().filter(c => c.name && c.date);
-  let hw = []; try { hw = (await api('/api/homework?class=' + encodeURIComponent(reqCls))).items; } catch {}
+  let hw = [], splan = [];
+  try {
+    const [hwRes, mrRes] = await Promise.all([
+      api('/api/homework?class=' + encodeURIComponent(reqCls)),
+      api('/api/morning?class=' + encodeURIComponent(reqCls)),
+    ]);
+    hw = hwRes.items || [];
+    const td = mrRes.today || bjToday();
+    const tdObj = (mrRes.days || []).find(x => x.date === td);
+    splan = ((tdObj && tdObj.items) || []).filter(m => m.slot && m.slot !== 'morning');
+  } catch {}
   if (seq !== S.pvSeq || reqCls !== S.cls || reqGen !== (S.sessionGen || 0) || reqTok !== token) return;
+  const spHtml = splan.length ? `<div class="hw" style="margin-bottom:8px;background:#fffbeb;border:1px solid #fde68a;border-radius:12px;padding:8px 10px"><div class="muted" style="margin:0 0 4px;color:#b45309;font-weight:700">今日自习安排</div>${splan.map(m => `<div><span style="font-size:12px;font-weight:700;color:#b45309">[${esc(m.slot_label || m.slot)}]</span> <b style="color:${SUBJ_COLOR[m.subject] || '#3b9cf5'}">${esc(m.subject)}</b>　${esc(m.content)}</div>`).join('')}</div>` : '';
   $('#bdPreview').innerHTML = `<div class="clock">${now.toLocaleTimeString('zh-CN', { ...BJ, hour: '2-digit', minute: '2-digit', hour12: false })}</div>
     <div class="muted">${now.toLocaleDateString('zh-CN', { ...BJ, month: 'long', day: 'numeric', weekday: 'long' })} · ${esc(S.cls)}</div>
     <div class="cds">${cds.map(c => `<span class="cd">距${esc(c.name)}<b>${Math.max(0, Math.round((new Date(c.date + 'T00:00:00') - bjDay()) / 864e5))}</b>天</span>`).join('')}</div>
     ${$('#qtOn').checked && S.settings && S.settings.quote_now ? `<div style="margin-top:12px;text-align:center;color:#2f4a6b;font-weight:700">${esc(S.settings.quote_now.text)} <span style="color:var(--muted);font-weight:400;font-size:12px">${S.settings.quote_now.by ? '—— ' + esc(S.settings.quote_now.by) : ''}</span></div>` : ''}
+    ${spHtml}
     <div class="hw"><div class="muted" style="margin:0 0 4px">今日作业</div>${hw.map(h => `<div><b style="color:${SUBJ_COLOR[h.subject] || '#3b9cf5'}">${esc(h.subject)}</b>　${esc(h.content)}</div>`).join('') || '<div class="muted">暂无</div>'}</div>`;
 }
 function syncBoardChips() {
@@ -2983,6 +3185,171 @@ $('#sbDesk').addEventListener('change', async () => {
     if ((S.sessionGen || 0) === sessGen && token === reqTok) { if (S.cls === targetCls) $('#sbDesk').checked = !val; toast(e.message); }
   }
 });
+
+// ---------- 家长留言便签（班主任/管理员） ----------
+function renderParentBox(d) {
+  S.pbox = d;
+  $('#pbOn').checked = !!d.enabled;
+  $('#pbOffTip').classList.toggle('hidden', !!d.enabled);
+  $('#pbBody').classList.toggle('hidden', !d.enabled);
+  if ($('#pbPubBox')) {
+    $('#pbPubBox').classList.toggle('hidden', !d.can_set_public_url);
+    if (d.can_set_public_url && $('#pbPubUrl')) $('#pbPubUrl').value = d.public_url || '';
+  }
+  if (!d.enabled) return;
+  $('#pbNoRoster').classList.toggle('hidden', (d.roster_count || 0) > 0);
+  $('#pbCode').textContent = d.code || '----';
+  $('#pbQr').src = '/api/qr?t=' + encodeURIComponent(d.url || '');
+  const list = d.items || [];
+  const readN = list.filter(x => x.acked_at).length;
+  $('#pbStat').textContent = list.length ? `共 ${list.length} 条 · ${readN} 已读` : '今天暂无留言';
+  if (!list.length) {
+    $('#pbList').innerHTML = '<div class="me" style="display:block;padding:12px 0;text-align:center">今天还没有家长留言</div>';
+    return;
+  }
+  $('#pbList').innerHTML = list.map(n => {
+    let badge = '<span style="font-size:12px;font-weight:700;padding:2px 8px;border-radius:8px;background:#fef3c7;color:#b45309;white-space:nowrap">待查看</span>';
+    if (n.acked_at) badge = `<span style="font-size:12px;font-weight:700;padding:2px 8px;border-radius:8px;background:var(--acc-soft);color:var(--acc-ink);white-space:nowrap">✅ ${esc(n.acked_time || '')} 已读</span>`;
+    else if (n.waiting_break) badge = `<span style="font-size:12px;font-weight:700;padding:2px 8px;border-radius:8px;background:#fef3c7;color:#b45309;white-space:nowrap">⏳ ${esc(n.wait_until || '下课')}显</span>`;
+    return `<div class="item" style="align-items:center">
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:700;font-size:14px">${esc(n.student)} <span class="me" style="font-weight:400;font-size:12.5px">（${esc(n.role)} · ${esc(n.time)}）</span></div>
+        <div style="font-size:13.5px;color:var(--text);margin-top:2px;word-break:break-all">${esc(n.text)}</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;flex:none">
+        ${badge}
+        <button class="btn danger sm" type="button" data-pbdel="${n.id}">删除</button>
+      </div>
+    </div>`;
+  }).join('');
+  $('#pbList').querySelectorAll('[data-pbdel]').forEach(b => {
+    b.onclick = async () => {
+      const targetCls = S.cls, sessGen = S.sessionGen || 0, reqTok = token;
+      if (!confirm('确定删除这条家长留言吗？删除后大屏立即同步移除。')) return;
+      b.disabled = true;
+      try {
+        await api('/api/pnotes/delete', { id: Number(b.dataset.pbdel) });
+        if ((S.sessionGen || 0) === sessGen && token === reqTok && S.cls === targetCls) {
+          toast('已删除 ✓');
+          loadParentBox();
+        }
+      } catch (e) {
+        b.disabled = false;
+        if ((S.sessionGen || 0) === sessGen && token === reqTok) toast(e.message);
+      }
+    };
+  });
+}
+async function loadParentBox() {
+  if (curRole() === 'teacher' || !S.cls) return;
+  const reqCls = S.cls, reqGen = S.sessionGen || 0, reqTok = token;
+  const seq = (S.pbSeq = (S.pbSeq || 0) + 1);
+  S.pbLoadedCls = '';
+  try {
+    const d = await api('/api/pnotes?class=' + encodeURIComponent(reqCls));
+    if (seq !== S.pbSeq || reqCls !== S.cls || reqGen !== (S.sessionGen || 0) || reqTok !== token) return;
+    S.pbLoadedCls = reqCls;
+    renderParentBox(d);
+  } catch (e) {
+    if (seq === S.pbSeq && reqCls === S.cls && reqGen === (S.sessionGen || 0) && reqTok === token) toast(e.message);
+  }
+}
+$('#pbOn').addEventListener('change', async () => {
+  const targetCls = S.cls, sessGen = S.sessionGen || 0, reqTok = token, val = $('#pbOn').checked;
+  if (S.pbLoadedCls !== targetCls) { $('#pbOn').checked = !val; return toast('请稍候，正在加载本班设置'); }
+  try {
+    const d = await api('/api/pnotes/config', { class: targetCls, enabled: val });
+    if ((S.sessionGen || 0) === sessGen && token === reqTok && S.cls === targetCls) {
+      renderParentBox(d);
+      toast(val ? '已开启家长留言便签 ✓ 可把二维码和口令发到家长群' : '已关闭本班家长留言便签 ✓');
+    }
+  } catch (e) {
+    if ((S.sessionGen || 0) === sessGen && token === reqTok) {
+      if (S.cls === targetCls) $('#pbOn').checked = !val;
+      toast(e.message);
+    }
+  }
+});
+$('#pbCopy').onclick = () => {
+  if (!S.pbox || !S.pbox.url) return;
+  const txt = `【${S.cls} 家长留言便签】\n有东西放门卫、充饭卡、接送时间等普通通知，可点链接给孩子留便签（白天上课和考试绝不打扰，下课后在教室大屏显示，请勿发私事）：\n${S.pbox.url}\n本班 4 位口令：${S.pbox.code}`;
+  copyText(txt, '家长群通知');
+};
+$('#pbSaveCard').onclick = () => {
+  if (!S.pbox || !S.pbox.url) return;
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    const cv = document.createElement('canvas');
+    cv.width = 640; cv.height = 820;
+    const ctx = cv.getContext('2d');
+    const g = ctx.createLinearGradient(0, 0, 640, 820);
+    g.addColorStop(0, '#eafaf3'); g.addColorStop(1, '#eef5ff');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 640, 820);
+    const rrect = (x, y, w, h, r) => {
+      ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+    };
+    ctx.fillStyle = '#ffffff';
+    rrect(36, 36, 568, 748, 28); ctx.fill();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#1d2d44'; ctx.font = 'bold 34px "PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.fillText(`${S.cls} · 家长留言便签`, 320, 108);
+    ctx.fillStyle = '#6c7a8e'; ctx.font = '20px "PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.fillText('微信扫一扫，给孩子留一句简短事务提醒', 320, 148);
+    ctx.drawImage(img, 170, 184, 300, 300);
+    ctx.fillStyle = '#e7f7f0';
+    rrect(140, 512, 360, 74, 16); ctx.fill();
+    ctx.fillStyle = '#0f7a53'; ctx.font = 'bold 24px "PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.fillText(`本班口令：${S.pbox.code}`, 320, 558);
+    ctx.fillStyle = '#b91c1c'; ctx.font = 'bold 19px "PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.fillText('⚠️ 留言将在教室大屏显示，请只发拿东西/充卡/接送等通知', 320, 636);
+    ctx.fillStyle = '#475569'; ctx.font = '18px "PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.fillText('首次输入口令与孩子姓名自动记住 · 白天上课和考试不打扰', 320, 676);
+    ctx.fillText('上课时发送自动暂存，下课后出现在大屏 · 急事请联系班主任', 320, 710);
+    const a = document.createElement('a');
+    a.href = cv.toDataURL('image/png');
+    a.download = `${S.cls}-家长留言二维码.png`;
+    a.click();
+    toast('已生成二维码图片，可直接发家长群 ✓');
+  };
+  img.onerror = () => toast('二维码图片加载失败，请重试');
+  img.src = '/api/qr?t=' + encodeURIComponent(S.pbox.url);
+};
+$('#pbRotate').onclick = async () => {
+  const targetCls = S.cls, sessGen = S.sessionGen || 0, reqTok = token;
+  if (!confirm('更换 4 位口令后，家长发新留言前需要重新输入一次新口令（已发留言不受影响）。确定更换吗？')) return;
+  try {
+    const d = await api('/api/pnotes/config', { class: targetCls, rotate_code: true });
+    if ((S.sessionGen || 0) === sessGen && token === reqTok && S.cls === targetCls) {
+      renderParentBox(d);
+      toast(`已换成新口令 ${d.code}，请发给家长群 ✓`);
+    }
+  } catch (e) { if ((S.sessionGen || 0) === sessGen && token === reqTok) toast(e.message); }
+};
+$('#pbResetTok').onclick = async () => {
+  const targetCls = S.cls, sessGen = S.sessionGen || 0, reqTok = token;
+  if (!confirm('重置二维码会让旧二维码彻底失效并换新口令，所有家长需重新扫码。确定重置吗？')) return;
+  try {
+    const d = await api('/api/pnotes/config', { class: targetCls, rotate_token: true });
+    if ((S.sessionGen || 0) === sessGen && token === reqTok && S.cls === targetCls) {
+      renderParentBox(d);
+      toast('已重置二维码和口令，旧链接已失效 ✓');
+    }
+  } catch (e) { if ((S.sessionGen || 0) === sessGen && token === reqTok) toast(e.message); }
+};
+$('#pbRefresh').onclick = () => loadParentBox();
+if ($('#pbPubSave')) $('#pbPubSave').onclick = async () => {
+  const targetCls = S.cls, sessGen = S.sessionGen || 0, reqTok = token;
+  const val = ($('#pbPubUrl') ? $('#pbPubUrl').value : '').trim();
+  try {
+    const d = await api('/api/pnotes/config', { class: targetCls, public_url: val });
+    if ((S.sessionGen || 0) === sessGen && token === reqTok && S.cls === targetCls) {
+      renderParentBox(d);
+      toast(d.public_url ? `已更新外网访问地址（${d.public_url}），家长二维码已同步刷新 ✓` : '已恢复使用当前访问网址生成家长二维码 ✓');
+    }
+  } catch (e) { if ((S.sessionGen || 0) === sessGen && token === reqTok) toast(e.message); }
+};
 $('#epSave').onclick = async () => {
   const targetCls = S.cls, sessGen = S.sessionGen || 0, reqTok = token;
   if (S.boardLoadedCls !== targetCls) return toast('当前班级设置尚未加载完成，请稍候');
@@ -3119,11 +3486,16 @@ async function saveDuty() {
 }
 
 // ---------- 课堂：发文件到大屏 ----------
-const FILE_EXTS = ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'pps', 'ppsx', 'xls', 'xlsx', 'wps', 'dps', 'et', 'txt', 'jpg', 'jpeg', 'png', 'mp4', 'mp3', 'html', 'htm'];
+const FILE_EXTS = ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'pps', 'ppsx', 'xls', 'xlsx', 'wps', 'dps', 'et', 'txt', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'mp4', 'mp3', 'html', 'htm'];
+const IMG_FILE_EXTS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'];
 const fmtSize = n => n >= 1048576 ? (n / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round(n / 1024)) + 'KB';
+if ($('#fileImgDirect')) {
+  $('#fileImgDirect').checked = store.get('cc_img_direct') !== '0';
+  $('#fileImgDirect').addEventListener('change', () => store.set('cc_img_direct', $('#fileImgDirect').checked ? '1' : '0'));
+}
 async function loadFiles() {
   let r; try { r = await api('/api/files?class=' + encodeURIComponent(S.cls)); } catch { return; }
-  $('#fileList').innerHTML = r.items.map(f => `<div class="item"><div class="main"><div class="txt" style="margin:0;font-weight:600;word-break:break-all">${esc(f.name)}</div>
+  $('#fileList').innerHTML = r.items.map(f => `<div class="item"><div class="main"><div class="txt" style="margin:0;font-weight:600;word-break:break-all">${esc(f.name)}${f.direct ? ' <span class="tag" style="background:var(--acc-soft);color:var(--acc-ink);font-weight:600">大图直显</span>' : ''}</div>
       <div class="meta"><span>${ic('user', 'sm')}${esc(f.by)}</span><span>${ic('clock', 'sm')}${esc(f.time)}</span><span>${fmtSize(f.size)}</span></div></div>
       ${f.can_delete ? `<button class="btn ghost sm" data-filedel="${f.id}" title="删除">${ic('trash', 'sm')}</button>` : ''}</div>`).join('')
     || '<div class="me">7 天内没有发过文件</div>';
@@ -3136,18 +3508,20 @@ async function uploadFile(file) {
   const targets = bcTargets('file');
   if (!targets.length) return toast('请先在上方勾选要发送的班级');
   if (S.fileBusy) return toast('上一个文件还在上传');
-  let url = `/api/files/upload?class=${encodeURIComponent(targets[0])}&name=${encodeURIComponent(file.name)}`;
+  const isImg = IMG_FILE_EXTS.includes(ext);
+  const direct = isImg && (!$('#fileImgDirect') || $('#fileImgDirect').checked);
+  let url = `/api/files/upload?class=${encodeURIComponent(targets[0])}&name=${encodeURIComponent(file.name)}&direct=${direct ? 1 : 0}`;
   if (targets.length > 1) {
     const ok = await confirmBroadcast({
-      title: '确认群发文件到大屏', targets, body: `${file.name}（${fmtSize(file.size)}）`,
-      badges: [{ text: '将传到各班大屏「班级文件」' }],
-      note: '文件只上传一次，各班大屏下载好后会弹出提示（保留 7 天）。'
+      title: direct ? '确认群发图片直显到大屏' : '确认群发文件到大屏', targets, body: `${file.name}（${fmtSize(file.size)}）`,
+      badges: [{ text: direct ? '图片直接在大屏弹出大图（并存「班级文件」）' : '将传到各班大屏「班级文件」' }],
+      note: direct ? '图片只上传一次，课间各班大屏直接弹出高清大图（上课时在角落安静提示），同时保存到桌面「班级文件」。' : '文件只上传一次，各班大屏下载好后会弹出提示（保留 7 天）。'
     });
     if (!ok) return;
     S.fileBusy = true;
     try {
-      const prep = await api('/api/files/prepare', { classes: targets, name: file.name, size: file.size });
-      url = `/api/files/upload?batch=${encodeURIComponent(prep.batch)}&name=${encodeURIComponent(file.name)}`;
+      const prep = await api('/api/files/prepare', { classes: targets, name: file.name, size: file.size, direct });
+      url = `/api/files/upload?batch=${encodeURIComponent(prep.batch)}&name=${encodeURIComponent(file.name)}&direct=${direct ? 1 : 0}`;
     } catch (e) { S.fileBusy = false; return toast(e.message); }
   } else {
     if (!offlineOk('/api/send', { classes: targets })) return;
@@ -3168,9 +3542,9 @@ async function uploadFile(file) {
     if (targets.length > 1) {
       const skip = j.skipped && j.skipped.length ? `（${j.skipped.length} 个班空间已满已跳过）` : '';
       bcSetOn('file', false);
-      done(`已群发文件给 ${j.count || targets.length} 个班 ✓ 一体机下载好就会弹出${skip}`);
+      done(j.direct ? `已群发图片给 ${j.count || targets.length} 个班 ✓ 课间直接弹出大图${skip}` : `已群发文件给 ${j.count || targets.length} 个班 ✓ 一体机下载好就会弹出${skip}`);
     } else {
-      done('已发到大屏 ✓ 一体机下载好就会弹出');
+      done(j.direct ? '已发到大屏 ✓ 课间直接弹出大图（上课时在角落提示）' : '已发到大屏 ✓ 一体机下载好就会弹出');
     }
     loadFiles();
   };
@@ -3447,10 +3821,11 @@ async function reloadClasses(select) {
 function msgItem(m) {
   const can = ['pending', 'delivered', 'scheduled'].includes(m.status) && !!m.can_recall;
   const [icon, c] = KIND[m.kind] || KIND.call;
+  const reply = m.reply && typeof m.reply.text === 'string' ? m.reply : null;
   return `<div class="item"><span class="kind" style="background:${c}1a;color:${c}">${ic(icon)}</span><div class="main">
     <div class="meta"><b style="color:var(--text)">${esc(m.class)}</b><span>${esc(m.time)}</span><span>${esc(m.sender)}${m.mine ? '（我）' : ''}</span>
-      <span class="tag st-${m.status}">${STATUS[m.status]}${m.status === 'scheduled' ? ' ' + m.deliver : ''}${m.status === 'acked' && m.ack_secs != null ? ` · ${m.ack_secs}秒` : ''}</span></div>
-    <div class="txt">${esc(m.text)}</div></div>${can ? `<button class="btn ghost sm" data-recall="${m.id}" data-recall-mine="${m.mine ? '1' : '0'}" data-recall-sender="${esc(m.sender)}">${ic('undo', 'sm')}撤回</button>` : ''}</div>`;
+      <span class="tag st-${m.status}">${reply && m.status === 'acked' ? '已回复' : STATUS[m.status]}${m.status === 'scheduled' ? ' ' + m.deliver : ''}${m.status === 'acked' && !reply && m.ack_secs != null ? ` · ${m.ack_secs}秒` : ''}</span></div>
+    <div class="txt">${esc(m.text)}</div>${reply ? `<div class="screen-reply"><div class="reply-meta"><b>大屏端回复</b><span>${esc(reply.time || '')}</span></div><div class="reply-text">${esc(reply.text)}</div></div>` : ''}</div>${can ? `<button class="btn ghost sm" data-recall="${m.id}" data-recall-mine="${m.mine ? '1' : '0'}" data-recall-sender="${esc(m.sender)}">${ic('undo', 'sm')}撤回</button>` : ''}</div>`;
 }
 S.exRange = 'week';
 function renderExport() {
@@ -3491,7 +3866,7 @@ function renderRecent() {
 }
 // ---------- 送达 / 确认回执 ----------
 const TRACK_KINDS = ['call', 'homework', 'reminder', 'praise', 'collect', 'attend'];
-S.seen = null; S.trk = {}; S.warned = new Set(); S.trackId = null; let trackTimer;
+S.seen = null; S.trk = {}; S.warned = new Set(); S.trackId = null; S.replySeen = null; let trackTimer;
 function beep() {
   try { const ac = new (window.AudioContext || window.webkitAudioContext)(); [[880, 0], [1320, .13]].forEach(([f, t]) => {
     const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = f; o.connect(g); g.connect(ac.destination);
@@ -3502,12 +3877,25 @@ function showTrack(m, state) {
   const who = m.who || m.class, el = $('#track');
   const txt = { wait: ['…', '发送中', `等待${m.class}的大屏接收`], sent: ['↗', '已送达大屏', `等${who}点"收到"…`],
     ok: ['✓', `${who} 已收到`, m.ack_secs != null ? `送达后 ${m.ack_secs} 秒确认` : '已确认'],
+    reply: ['↩', `${m.class} · 大屏端回复`, (m.reply || {}).text || ''],
     warn: ['!', '3 分钟了还没人点"收到"', `${m.class} · 可能正在上课或没注意到，可以再喊一次`],
     off: ['!', '大屏没有连接', `${m.class} · 连上后会自动显示`] }[state];
   el.className = 'rcpt ' + (state === 'off' ? 'warn' : state); el.classList.remove('hidden');
   $('#trackIcon').textContent = txt[0]; $('#trackTitle').textContent = txt[1]; $('#trackSub').textContent = `${txt[2]}`;
   S.trackId = m.id; clearTimeout(trackTimer);
-  if (state === 'ok') trackTimer = setTimeout(() => $('#track').classList.add('hidden'), 9000);
+  if (state === 'ok' || state === 'reply') trackTimer = setTimeout(() => $('#track').classList.add('hidden'), state === 'reply' ? 15000 : 9000);
+}
+function trackReplies(list) {
+  if (!S.replySeen) { S.replySeen = new Map(list.map(m => [m.id, m.reply ? m.reply.at : null])); return; }
+  let beeped = false;
+  list.slice().reverse().forEach(m => {
+    const at = m.reply ? m.reply.at : null;
+    const isMine = m.mine !== undefined ? m.mine : (m.sender === me);
+    if (at && at > (S.replySeen.get(m.id) || 0) && isMine) {
+      showTrack(m, 'reply'); if (!beeped) { beep(); beeped = true; }
+    }
+    S.replySeen.set(m.id, Math.max(at || 0, S.replySeen.get(m.id) || 0));
+  });
 }
 function trackMessages(list) {
   if (!S.mySentIds) S.mySentIds = new Set();
@@ -3520,7 +3908,7 @@ function trackMessages(list) {
   let beeped = false;
   list.slice().reverse().forEach(m => {
     const mine = m.notify_mine === true;  // 严格只对本账号在当前设备主动发出的消息弹送达通知，彻底杜绝串人
-    if (!mine || !TRACK_KINDS.includes(m.kind) || S.seen.has(m.id)) return;
+    if (!mine || !TRACK_KINDS.includes(m.kind) || S.seen.has(m.id) || m.reply) return;
     if (m.id <= (S.seenMaxId || 0) && !S.trk[m.id] && !S.mySentIds.has(m.id)) return;  // 切班拉出几天前的历史旧消息绝不重弹回执
     const prev = S.trk[m.id];
     if (prev !== m.status) {
@@ -3546,6 +3934,7 @@ async function refresh() {
     bcUpdateDots();
     if (S.speakFor !== !!(r.period && r.period.in_class)) speakDefault(); else renderTip();
     trackMessages(r.messages);
+    trackReplies(r.messages);
     $('#clsDot').classList.toggle('on', !!S.online[S.cls]);
     $('#clsDot').title = S.online[S.cls] ? '大屏在线' : '大屏不在线';
     const p = r.period;
@@ -3582,15 +3971,34 @@ document.addEventListener('click', async e => {
   const eh = !t.closest('button, input, label') && t.closest('[data-edithw]'); if (eh) return editHomework(hwItems.find(h => h.id === +eh.dataset.edithw));
   if (t.closest('#hwCancel')) return editHomework(null);
   if (t.closest('#hwDel') && S.hwEdit) { if (!confirm('删除这条作业？')) return; try { await api('/api/homework/delete', { id: S.hwEdit }); editHomework(null); loadHomework(); } catch (err) { toast(err.message); } return; }
-  const md = t.closest('[data-mrday]'); if (md) { S.mrDay = +md.dataset.mrday; return loadMorning(); }
-  const ms = t.closest('[data-mrsubj]'); if (ms) { S.mrSubject = ms.dataset.mrsubj; $$('[data-mrsubj]').forEach(b => b.classList.toggle('on', b === ms)); return; }
+  const msl = t.closest('[data-mrslot]');
+  if (msl) {
+    S.mrSlot = msl.dataset.mrslot;
+    if (!S.mrEdit && mrData) {
+      const qdates = mrData.quick_dates && mrData.quick_dates.length ? mrData.quick_dates : mrData.days.map(d => d.date);
+      const afternoon = +new Date().toLocaleString('en-US', { ...BJ, hour: 'numeric', hour12: false }) >= 12;
+      if (S.mrSlot === 'morning' && afternoon && S.mrDate === qdates[0] && qdates[1]) S.mrDate = qdates[1];
+      else if (S.mrSlot !== 'morning' && S.mrDate === qdates[1] && qdates[0]) S.mrDate = qdates[0];
+    }
+    renderMorningControls(); return;
+  }
+  const md = t.closest('[data-mrdate]'); if (md) { S.mrDate = md.dataset.mrdate; renderMorningControls(); return; }
+  const ms = t.closest('[data-mrsubj]'); if (ms) { S.mrSubject = ms.dataset.mrsubj; syncMorningFormUI(); return; }
+  const emr = !t.closest('button, input, label') && t.closest('[data-editmr]');
+  if (emr) { const it = mrItemsFlat.find(x => x.id === +emr.dataset.editmr); if (it) editMorning(it); return; }
+  if (t.closest('#mrCancel')) { editMorning(null); return; }
+  if (t.closest('#mrDel') && S.mrEdit) {
+    if (!confirm('删除这条安排？')) return;
+    try { await api('/api/morning/delete', { id: S.mrEdit }); editMorning(null); loadMorning(); } catch (err) { toast(err.message); }
+    return;
+  }
   const exc = t.closest('[data-excls]'); if (exc) { const c = exc.dataset.excls; S.exClasses.has(c) ? S.exClasses.delete(c) : S.exClasses.add(c); exc.classList.toggle('on', S.exClasses.has(c)); return; }
   const exRowDel = t.closest('[data-exdelrow]'); if (exRowDel) { const row = exRowDel.closest('.exrow'); if (row.dataset.playingNow === '1') S.exDeletedPlaying = true; row._upSeq = (row._upSeq || 0) + 1; if (row._xhr) { try { row._xhr.abort(); } catch {} row._xhr = null; } if (S.exUploadRow === row) S.exUploadRow = null; row.remove(); return; }
   const exe = t.closest('[data-exedit]'); if (exe) { openExamForm(S.exams.find(e => e.id === +exe.dataset.exedit)); return; }
   const exd = t.closest('[data-exdel]'); if (exd) { if (!confirm('删除这个考试安排？')) return; const eid = +exd.dataset.exdel; try { await api('/api/exams/delete', { id: eid }); clearExamTargets(eid); loadExamBoard(); } catch (err) { toast(err.message); } return; }
   const exn = t.closest('[data-exend]'); if (exn) { if (!confirm('提前结束这一场？大屏会马上收起考试画面。')) return;
     const [id, idx] = exn.dataset.exend.split(':').map(Number); try { await api('/api/exams/end', { id, idx, class: S.cls }); toast('已结束，大屏几秒内收起'); if (S.exams) loadExamBoard(); refresh(); } catch (err) { toast(err.message); } return; }
-  const mdel = t.closest('[data-mrdel]'); if (mdel) { if (!confirm('删除这条早读内容？')) return; try { await api('/api/morning/delete', { id: +mdel.dataset.mrdel }); loadMorning(); } catch (err) { toast(err.message); } return; }
+  const mdel = t.closest('[data-mrdel]'); if (mdel) { e.stopPropagation(); if (!confirm('删除这条安排？')) return; const mid = +mdel.dataset.mrdel; try { await api('/api/morning/delete', { id: mid }); if (S.mrEdit === mid) editMorning(null); loadMorning(); } catch (err) { toast(err.message); } return; }
   const cs = t.closest('[data-cstart]');
   if (cs) { try { await api('/api/collect/start', { class: S.cls, hw_id: +cs.dataset.cstart }); toast('已通知大屏，课代表点"开始登记"即可（上课中会下课后弹出）'); } catch (err) { toast(err.message); } return; }
   const cr = t.closest('[data-cremind]');
@@ -3773,6 +4181,7 @@ document.addEventListener('click', async e => {
 });
 document.addEventListener('change', async e => {
   const dt = e.target.closest('[data-dutytask]'); if (dt) { (S.duty[String(S.dutyDay)] || [])[+dt.dataset.dutytask].task = dt.value; return; }
+  if (e.target.id === 'mrDatePick' && e.target.value) { S.mrDate = e.target.value; renderMorningControls(); return; }
   const tg = e.target.closest('[data-togglerem]');
   if (tg) { const r = remItems.find(x => x.id === +tg.dataset.togglerem); try { await api('/api/reminders/save', { ...r, enabled: tg.checked }); loadReminders(); } catch (err) { toast(err.message); } return; }
   const exr = e.target.closest('#examRows .exrow');
@@ -3813,7 +4222,7 @@ $('#clsSel').onchange = () => {
   if ($('#ltList')) $('#ltList').innerHTML = '<div class="me" style="padding:4px 0">正在加载本班听力列表…</div>';
   if ($('#examList')) $('#examList').innerHTML = '<div class="me" style="padding:4px 0">正在加载本班考试安排…</div>';
   if ($('#period')) { $('#period').textContent = '切换班级中…'; $('#period').classList.remove('in-class'); }
-  if (S.hwEdit) editHomework(null); if (S.ntEdit) editNote(null);
+  if (S.hwEdit) editHomework(null); if (S.ntEdit) editNote(null); if (S.mrEdit) editMorning(null);
   renderNav(); store.set('cc_cls', S.cls); S.student = null; go(S.view); refresh();
 };
 let qTimer;

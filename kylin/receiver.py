@@ -66,6 +66,7 @@ THEME = {  # 类型 -> (标题, 渐变起点, 渐变终点)
     "image": ("题目投屏", "#6366f1", "#3b9cf5"),
     "prep": ("课前准备", "#16a571", "#14b8a6"),
     "file": ("老师发来文件", "#0ea5e9", "#6366f1"),
+    "file_img": ("老师发来图片", "#16a571", "#0ea5e9"),
 }
 NO_LINE_START = "，。、；：！？）》」』,.;:!?)"
 
@@ -98,7 +99,7 @@ CLASS = ""
 KEY = ""
 BOUND_MAC = ""
 Q_CLASS = Q_KEY = ""
-POLL_URL = BOARD_URL = ACK_URL = TOOL_URL = COLLECT_URL = ATTEND_URL = EXAM_STATUS_URL = ""
+POLL_URL = BOARD_URL = ACK_URL = REPLY_URL = TOOL_URL = PNOTE_ACK_URL = PNOTE_UNACK_URL = COLLECT_URL = ATTEND_URL = EXAM_STATUS_URL = ""
 SHOW_FLAG = os.path.join(HERE, "show-board")  # 桌面"班级看板"图标会创建这个文件
 EXAM_AUDIO_DIR = os.path.join(HERE, "exam_audio")  # 考试与平时听力本地缓存目录（考完 7 天自动清理）
 EXAM_AUDIO_INDEX = os.path.join(HERE, "exam_audio_index.json")
@@ -114,7 +115,7 @@ def audio_cap_level():
 
 def set_binding(cls, key, mac=""):
     """更新当前绑定的班级、教室密钥和所有请求地址（单班模式启动设一次；桌面云模式自动绑定/解绑时切换）"""
-    global CLASS, KEY, BOUND_MAC, Q_CLASS, Q_KEY, POLL_URL, BOARD_URL, ACK_URL, TOOL_URL, COLLECT_URL, ATTEND_URL, EXAM_STATUS_URL
+    global CLASS, KEY, BOUND_MAC, Q_CLASS, Q_KEY, POLL_URL, BOARD_URL, ACK_URL, REPLY_URL, TOOL_URL, PNOTE_ACK_URL, PNOTE_UNACK_URL, COLLECT_URL, ATTEND_URL, EXAM_STATUS_URL
     CLASS, KEY, BOUND_MAC = cls or "", key or "", mac or ""
     if CLASS and KEY:
         Q_CLASS, Q_KEY = urllib.parse.quote(CLASS), urllib.parse.quote(KEY)
@@ -122,12 +123,15 @@ def set_binding(cls, key, mac=""):
         POLL_URL = f"{SERVER}/api/poll?class={Q_CLASS}&key={Q_KEY}&rv=6&acap={audio_cap_level()}{mac_q}"  # rv：3 卸载，4 文件，5 听力，6 可靠 ack
         BOARD_URL = f"{SERVER}/api/board?class={Q_CLASS}&key={Q_KEY}&fv=2"  # fv：认得中文字体名的新版
         ACK_URL = f"{SERVER}/api/ack?key={Q_KEY}"
+        REPLY_URL = f"{SERVER}/api/reply"
         TOOL_URL = f"{SERVER}/api/screen/tool?key={Q_KEY}"  # 屏幕右边「工具」：在大屏上直接开计时、抽号
+        PNOTE_ACK_URL = f"{SERVER}/api/pnotes/ack?key={Q_KEY}"
+        PNOTE_UNACK_URL = f"{SERVER}/api/pnotes/unack?key={Q_KEY}"
         COLLECT_URL = f"{SERVER}/collect?class={Q_CLASS}&key={Q_KEY}"
         ATTEND_URL = f"{SERVER}/attend?class={Q_CLASS}&key={Q_KEY}"
         EXAM_STATUS_URL = f"{SERVER}/api/exams/audio/status?key={Q_KEY}"
     else:
-        Q_CLASS = Q_KEY = POLL_URL = BOARD_URL = ACK_URL = TOOL_URL = COLLECT_URL = ATTEND_URL = EXAM_STATUS_URL = ""
+        Q_CLASS = Q_KEY = POLL_URL = BOARD_URL = ACK_URL = REPLY_URL = TOOL_URL = PNOTE_ACK_URL = PNOTE_UNACK_URL = COLLECT_URL = ATTEND_URL = EXAM_STATUS_URL = ""
 
 
 if not AUTO_MODE:
@@ -391,13 +395,49 @@ def announce(audio=None, chimes=1, speak=None):
 
 
 def send_ack(msg_id):
+    url = ACK_URL
+    if not url:
+        return
+
     def run():
         try:
-            req = urllib.request.Request(ACK_URL, data=json.dumps({"id": msg_id}).encode(),
+            req = urllib.request.Request(url, data=json.dumps({"id": msg_id}).encode(),
                                          headers={"Content-Type": "application/json"})
             urllib.request.urlopen(req, timeout=8).read()
         except Exception as e:
             log(f"确认失败：{e}")
+    threading.Thread(target=run, daemon=True).start()
+
+
+def send_reply(app, card, text, attempt):
+    """后台只做网络请求，结果回到主线程；卡片对象、会话代次和次数防止旧响应串到新窗口或新班级。"""
+    url, key_snap, gen = REPLY_URL, KEY, getattr(app, "session_gen", 0)
+
+    def run():
+        result = {"gen": gen, "card": card, "id": card.mid, "attempt": attempt, "ok": False, "retryable": False}
+        if not url or not key_snap:
+            result.update(error="当前未关联班级，不能发送回复", unavailable=True)
+            app.inbox.put(("reply_result", result))
+            return
+        try:
+            req = urllib.request.Request(url,
+                data=json.dumps({"id": card.mid, "text": text}, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Key": key_snap})
+            with urllib.request.urlopen(req, timeout=8) as response:
+                body = json.loads(response.read(8192).decode("utf-8"))
+            if not isinstance(body, dict) or body.get("ok") is not True:
+                raise ValueError("回复结果无效")
+            result["ok"] = True
+        except urllib.error.HTTPError as exc:
+            errors = {400: "回复内容无效，请修改后再发", 403: "这台大屏暂时没有回复权限",
+                      404: "这条消息已不存在", 409: "这条消息已回复或已撤回，不能再次回复",
+                      410: "这条消息已过期，不能回复", 429: "发送太快，请稍后再试"}
+            result["error"] = errors.get(exc.code, "发送失败，请稍后再试")
+            result["retryable"] = exc.code == 429 or exc.code >= 500
+            result["unavailable"] = exc.code in (403, 404, 409, 410)
+        except Exception:
+            result.update(error="未确认是否发送成功，请点发送重试", retryable=True)
+        app.inbox.put(("reply_result", result))
     threading.Thread(target=run, daemon=True).start()
 
 
@@ -1464,6 +1504,9 @@ def clean_files():
 
 def download_file(fid, name):
     """下载到桌面"班级文件"，返回本地路径；已经下过就直接返回"""
+    q_key = Q_KEY
+    if not q_key:
+        return None
     with file_lock:
         got = file_index().get(fid)
     if got and os.path.isfile(got["path"]):
@@ -1476,7 +1519,7 @@ def download_file(fid, name):
     tmp = path + ".part"
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(f"{SERVER}/files/{fid}?key={Q_KEY}", timeout=60) as r, open(tmp, "wb") as f:
+            with urllib.request.urlopen(f"{SERVER}/files/{fid}?key={q_key}", timeout=60) as r, open(tmp, "wb") as f:
                 shutil.copyfileobj(r, f, 256 * 1024)
             os.replace(tmp, path)
             with file_lock:
@@ -1713,7 +1756,16 @@ def wrap_words(text, f, width):
 
 def board_sig(board):
     """看板上画死的内容（时钟、进度每秒自己更新，不算在内）"""
-    return json.dumps([board.get(k) for k in ("homework", "eve_plan", "notice", "notes", "countdowns", "duty", "stars", "evening")], sort_keys=True)
+    return json.dumps([board.get(k) for k in ("homework", "study_plan", "eve_plan", "notice", "notes", "countdowns", "duty", "stars", "evening",
+                                              "pnotes_enabled", "pnotes_visible", "pnotes")], sort_keys=True)
+
+
+def board_pnotes(board):
+    """返回 (未读家长便签, 今日已读家长便签)；未开启或白天上课/考试期间一律返回空"""
+    if not board or not board.get("pnotes_enabled") or not board.get("pnotes_visible"):
+        return [], []
+    raw = board.get("pnotes") or []
+    return [n for n in raw if not n.get("acked_at")], [n for n in raw if n.get("acked_at")]
 
 
 def board_msgs(board):
@@ -1755,6 +1807,243 @@ def float_window(win):
             u.SetForegroundWindow(prev)
     except Exception as e:
         log(f"设置窗口不抢焦点失败：{e}")
+
+
+# XSetInputFocus 对已销毁/不可见窗口会报 BadWindow/BadMatch。放在短命子进程中，
+# 不改 Tk 所在进程的全局 X 错误处理；异常或 X 连接中断也不会退出接收端。
+# https://xorg.freedesktop.org/archive/X11R7.5/doc/man/man3/XSetInputFocus.3.html
+X11_REPLY_FOCUS_SCRIPT = r'''
+import ctypes as c
+import ctypes.util
+import sys
+x = c.cdll.LoadLibrary(c.util.find_library("X11") or "libX11.so.6")
+D, W = c.c_void_p, c.c_ulong
+x.XOpenDisplay.argtypes, x.XOpenDisplay.restype = [c.c_char_p], D
+x.XCloseDisplay.argtypes = [D]
+x.XGetInputFocus.argtypes = [D, c.POINTER(W), c.POINTER(c.c_int)]
+x.XQueryTree.argtypes = [D, W, c.POINTER(W), c.POINTER(W), c.POINTER(c.POINTER(W)), c.POINTER(c.c_uint)]
+x.XFree.argtypes = [D]
+x.XSetInputFocus.argtypes = [D, W, c.c_int, W]
+x.XSync.argtypes, x.XGrabServer.argtypes, x.XUngrabServer.argtypes = [D, c.c_int], [D], [D]
+errors = []
+handler_type = c.CFUNCTYPE(c.c_int, D, D)
+def on_error(display, event):
+    errors.append(True)
+    return 0
+handler = handler_type(on_error)
+x.XSetErrorHandler.argtypes, x.XSetErrorHandler.restype = [handler_type], D
+x.XSetErrorHandler(handler)
+display = x.XOpenDisplay(None)
+if not display:
+    sys.exit(1)
+args = sys.argv[1:]
+action = args.pop(0) if args and args[0] in ("activate", "restore") else "restore"
+previous = int(args[0])
+targets = [int(value) for value in args[1:]]
+owned = set(targets)
+
+def belongs_to_reply(window):
+    seen = set()
+    while window > 1 and window not in seen and len(seen) < 64:
+        if window in owned:
+            return True
+        seen.add(window)
+        root, parent, children, count = W(), W(), c.POINTER(W)(), c.c_uint()
+        errors.clear()
+        ok = x.XQueryTree(display, window, c.byref(root), c.byref(parent), c.byref(children), c.byref(count))
+        if children:
+            x.XFree(children)
+        if not ok or errors:
+            return False
+        window = parent.value
+    return False
+
+# 极短的检查/恢复期间锁住 X 请求，避免检查完后用户刚切到别的窗口却又被抢回。
+# 子进程超时退出时 X 连接关闭，X server 会自动释放 grab。
+x.XGrabServer(display)
+try:
+    current, revert = W(), c.c_int()
+    x.XGetInputFocus(display, c.byref(current), c.byref(revert))
+    if action == "activate":
+        # 只处理刚由学生点击产生的请求；用户已切走则不抢焦点。
+        if current.value != previous and not belongs_to_reply(current.value):
+            print("external")
+        else:
+            errors.clear()
+            x.XSetInputFocus(display, targets[0], 2, 0)  # 回复 Toplevel；RevertToParent
+            x.XSync(display, False)
+            print("activated" if not errors else "failed")
+    elif not belongs_to_reply(current.value):
+        print("external")
+    else:
+        errors.clear()
+        x.XSetInputFocus(display, previous, 1, 0)  # RevertToPointerRoot, CurrentTime
+        x.XSync(display, False)
+        if errors:
+            # 原窗口已关闭或隐藏：退出 Entry 的键盘焦点，交回鼠标所在屏幕的根窗口。
+            errors.clear()
+            x.XSetInputFocus(display, 1, 1, 0)  # PointerRoot
+            x.XSync(display, False)
+            print("fallback" if not errors else "failed")
+        else:
+            print("restored")
+finally:
+    x.XUngrabServer(display)
+    x.XSync(display, False)
+    x.XCloseDisplay(display)
+'''
+
+
+def get_x11_reply_focus(app):
+    """只读保存进入回复前的 X 输入焦点；不可用时不调用 Xlib。"""
+    backend = getattr(app, "x11", None)
+    if not getattr(backend, "dpy", None):
+        return None
+    try:
+        x = backend.x11
+        x.XGetInputFocus.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int)]
+        focus, revert = ctypes.c_ulong(), ctypes.c_int()
+        x.XGetInputFocus(backend.dpy, ctypes.byref(focus), ctypes.byref(revert))
+        return focus.value
+    except Exception:
+        return None
+
+
+def restore_x11_reply_focus(previous, win, entry):
+    """子进程先确认当前焦点还属于本回复窗；不抢用户后来切换到的窗口。"""
+    if previous is None:
+        return
+    try:
+        result = subprocess.run([sys.executable, "-c", X11_REPLY_FOCUS_SCRIPT, str(previous),
+                                 str(win.winfo_id()), str(entry.winfo_id())],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=2)
+        if result.returncode != 0:
+            log("归还大屏输入焦点失败，可点击原来的窗口继续操作")
+    except Exception:
+        log("归还大屏输入焦点失败，可点击原来的窗口继续操作")
+
+
+def activate_x11_reply_focus(previous, win, entry):
+    """补足旧版 Tk 对无边框窗口 focus_force 无效的问题；仅用于主动点击。"""
+    if previous is None:
+        return False
+    try:
+        result = subprocess.run([sys.executable, "-c", X11_REPLY_FOCUS_SCRIPT, "activate", str(previous),
+                                 str(win.winfo_id()), str(entry.winfo_id())],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=2)
+        return result.returncode == 0 and (result.stdout or b"").strip() == b"activated"
+    except Exception:
+        return False
+
+
+def show_reply_keyboard(cancelled=None):
+    """请求打开已安装的系统键盘；可在线程中调用，不碰 Tk 或全局输入法设置。
+
+    返回值表示启动/显示请求是否成功，不代表已目视确认键盘出现。
+    cancelled 可传 threading.Event；取消后不再启动/请求显示，不关闭用户已有键盘。
+    """
+    def is_cancelled():
+        return cancelled is not None and cancelled.is_set()
+
+    cancelled_result = (False, "已取消本次键盘请求")
+    if is_cancelled():
+        return cancelled_result
+    if WIN:
+        windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot") or r"C:\Windows"
+        found = False
+        # 32 位接收端优先走 Sysnative，避免 System32 被 WOW64 重定向。
+        for folder in ("Sysnative", "System32"):
+            if is_cancelled():
+                return cancelled_result
+            path = os.path.join(windir, folder, "osk.exe")
+            if not os.path.isfile(path):
+                continue
+            found = True
+            try:
+                if is_cancelled():
+                    return cancelled_result
+                os.startfile(path)
+                return True, "已请求打开系统键盘；没显示时可再点“键盘”"
+            except OSError:
+                continue
+        return False, "系统键盘未能打开，请用大屏自带的键盘按钮" if found else "未找到系统屏幕键盘，请打开大屏自带键盘"
+
+    dbus = shutil.which("dbus-send")
+    gdbus = shutil.which("gdbus") if not dbus else None
+    onboard = shutil.which("onboard")
+    service, path = "org.onboard.Onboard", "/org/onboard/Onboard/Keyboard"
+    if dbus:
+        probe = [dbus, "--session", "--type=method_call", "--print-reply", "--reply-timeout=800",
+                 "--dest=org.freedesktop.DBus", "/org/freedesktop/DBus",
+                 "org.freedesktop.DBus.NameHasOwner", "string:" + service]
+        show = [dbus, "--session", "--type=method_call", "--print-reply", "--reply-timeout=1000",
+                "--dest=" + service, path, "org.onboard.Onboard.Keyboard.Show"]
+    elif gdbus:
+        probe = [gdbus, "call", "--session", "--dest", "org.freedesktop.DBus",
+                 "--object-path", "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.NameHasOwner", service]
+        show = [gdbus, "call", "--session", "--dest", service, "--object-path", path,
+                "--method", "org.onboard.Onboard.Keyboard.Show"]
+    else:
+        probe = show = None
+    deadline = time.monotonic() + 5.0
+
+    def request_show():
+        if is_cancelled() or not probe:
+            return False
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            result = subprocess.run(probe, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=min(1.0, remaining))
+            output = (result.stdout or b"").decode("utf-8", "replace")
+            if is_cancelled():
+                return False
+            if result.returncode != 0 or not re.search(r"\btrue\b", output):
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            if is_cancelled():
+                return False
+            result = subprocess.run(show, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=min(1.2, remaining))
+            return result.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    if request_show():
+        return True, "已请求显示屏幕键盘；没显示时可再点“键盘”"
+    if is_cancelled():
+        return cancelled_result
+    if not onboard:
+        return False, "未找到可调用的屏幕键盘，请打开大屏自带键盘"
+    try:
+        # 只启动机器已经装好的 Onboard，不安装程序，不猜厂商键盘路径。
+        if is_cancelled():
+            return cancelled_result
+        subprocess.Popen([onboard], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        return False, "屏幕键盘未能启动，请打开大屏自带键盘"
+    for unused in range(5):
+        if is_cancelled():
+            return cancelled_result
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not probe:
+            break
+        if cancelled is not None:
+            if cancelled.wait(min(0.2, remaining)):
+                return cancelled_result
+        else:
+            time.sleep(min(0.2, remaining))
+        if request_show():
+            return True, "已请求显示屏幕键盘；没显示时可再点“键盘”"
+    if is_cancelled():
+        return cancelled_result
+    return False, "已请求启动屏幕键盘，但未确认显示；请打开大屏自带键盘"
 
 
 class Card:
@@ -1860,6 +2149,29 @@ class Card:
             self.win.geometry(f"{self.w}x{self.h}+{self.x}+{self.y}")
 
     def lift(self):
+        # 输入时保留现有层级，不在每轮 poll 中把卡片/遮罩重新抬到软键盘和候选窗上面。
+        editors = [c for c in getattr(self.app, "cards", {}).values()
+                   if getattr(c, "editing", False) and getattr(c, "reply_allowed", False)]
+        if editors:
+            editor = getattr(self.app, "reply_editing_card", None)
+            if editor not in editors:
+                editor = editors[-1]
+            exam = getattr(self.app, "exam", None)
+            if exam and not exam.hidden:
+                try:
+                    # 考试页刚新建/恢复时也可能在最上层，仍把回复与键盘留在它上方。
+                    exam.win.lower(editor.backdrop or editor.win)
+                except tk.TclError:
+                    pass
+            if self is not editor:
+                try:
+                    # 新消息仍可出现，但放到正在输入的消息下方；不 raise 编辑窗越过软键盘。
+                    self.win.lower(editor.win)
+                    if self.backdrop:
+                        self.backdrop.lower(self.win)
+                except tk.TclError:
+                    pass
+            return
         for w in (self.backdrop, self.win):
             try:
                 if w:
@@ -1877,16 +2189,43 @@ class Card:
                 pass
 
 
+def reply_layout(width, height, screen_height):
+    """回复栏的纯布局数据，也供离线效果图核对留白和文字区域。"""
+    px = max(18, min(30, int(screen_height * 0.026)))
+    pad, gap, bh = int(width * 0.05), max(12, int(px * 0.6)), int(px * 2.2)
+    aw, sw, kw = int(px * 4.4), int(px * 4), int(px * 3.4)
+    top = height - bh - int(px * 2.3)
+    left, right = pad + aw + gap, width - pad - sw - kw - 2 * gap
+    return {"px": px, "pad": pad, "gap": gap, "top": top, "height": bh,
+            "ack": (pad, top, pad + aw, top + bh),
+            "input": (left, top, right, top + bh),
+            "keyboard": (right + gap, top, right + gap + kw, top + bh),
+            "send": (width - pad - sw, top, width - pad, top + bh),
+            "status_y": top + bh + int(px * 0.85), "text_bottom": top - int(px * 1.1)}
+
+
 class MessageCard(Card):
     def __init__(self, app, m):
+        self.mid = m["id"]
+        self.reply_allowed = m.get("reply_allowed") is True and isinstance(self.mid, int) and self.mid > 0
+        self.editing = self.sending = self.reply_missing = self.reply_retryable = False
+        self.reply_attempt, self.last_reply_text, self.focus_before = 0, None, None
+        self.reply_status = ""
+        self.keyboard_attempt, self.keyboard_opening, self.keyboard_status = 0, False, ""
+        self.keyboard_cancel = None
         popup = bool(m.get("popup"))
         long = popup and len(m["text"]) > 60  # 长作业：大窗开得更大
         super().__init__(app, m.get("kind", "call"), f"{m['sender']} · {m['time']}", popup,
                          (int(app.sw * 0.84), int(app.sh * 0.86)) if long else None)
         btn_px = int(app.sh * 0.62 * 0.055) if self.popup else 17
         btn_y = self.h - btn_px * 2.2
-        self.button(self.w / 2 if self.popup else self.w - btn_px * 3.4, btn_y, "收到", lambda: app.confirm(m["id"]), btn_px)
         bottom = btn_y - btn_px * 1.6 if self.popup else self.h - btn_px * 4.2
+        if self.reply_allowed and self.popup:
+            bottom = self.make_reply_bar()
+        else:
+            self.button(self.w / 2 if self.popup else self.w - btn_px * 3.4, btn_y, "收到", lambda: app.confirm(m["id"]), btn_px)
+            if self.reply_allowed:
+                self.button(self.w - btn_px * 9.4, btn_y, "回复", lambda: self.expand(app, m), btn_px, color="#3b82f6")
         big = 0.11 if m.get("kind") == "prep" else 0.16  # 课前提醒两行字，稍小一点免得一个词被拆开
         if self.popup:
             least = max(20, int(app.sh * 0.032))  # 大窗字号最小到这里（教室后排还看得清），再放不下就改成可拖动
@@ -1894,7 +2233,224 @@ class MessageCard(Card):
                 self.scroll_text(m["text"], self.band + 16, bottom, least)
         elif not self.text_block(m["text"], self.band + 6, bottom, 34, smallest=20):
             self.clipped_text(m["text"], self.band + 6, bottom, 20)
-            self.button(self.w - btn_px * 9.4, btn_y, "看全文", lambda: self.expand(app, m), btn_px, color="#3b82f6")
+            if not self.reply_allowed:
+                self.button(self.w - btn_px * 9.4, btn_y, "看全文", lambda: self.expand(app, m), btn_px, color="#3b82f6")
+
+    def make_reply_bar(self):
+        box = self.reply_box = reply_layout(self.w, self.h, self.app.sh)
+        px, pad = box["px"], box["pad"]
+        self.cv.create_line(pad, box["text_bottom"], self.w - pad, box["text_bottom"], fill=LINE, dash=(3, 3))
+        for name, label, command in (("ack", "收到", self.confirm_received),
+                                     ("keyboard", "键盘", self.open_reply_keyboard),
+                                     ("send", "发送", self.submit_reply)):
+            x1, y1, x2, y2 = box[name]
+            tag = "reply_" + name
+            round_rect(self.cv, x1, y1, x2, y2, (y2 - y1) / 2, fill=GREEN, width=0, tags=tag + "_bg")
+            self.cv.create_text((x1 + x2) / 2, (y1 + y2) / 2, text=label, fill="#ffffff", font=self.app.font(px, True), tags=tag + "_text")
+            for part in ("_bg", "_text"):
+                self.cv.tag_bind(tag + part, "<Button-1>", lambda e, fn=command: fn())
+        x1, y1, x2, y2 = box["input"]
+        self.reply_value = tk.StringVar(value="")
+        # 占位文字是单独的 Label，不作为待发送内容；使用普通 Entry 支持系统中文输入法。
+        self.reply_frame = tk.Frame(self.win, bg="#ffffff", highlightthickness=1, highlightbackground="#cbd8d0")
+        self.reply_entry = tk.Entry(self.reply_frame, textvariable=self.reply_value, font=self.app.font(px),
+                                    fg=INK, bg="#ffffff", readonlybackground="#ffffff", insertbackground=INK,
+                                    relief="flat", borderwidth=0, takefocus=0)
+        self.reply_entry.pack(fill="both", expand=True, padx=10, pady=max(4, int(px * 0.35)))
+        self.reply_placeholder = tk.Label(self.reply_frame, text="打字回复老师…", font=self.app.font(px), fg=MUTED, bg="#ffffff")
+        self.reply_placeholder.place(x=10, rely=0.5, anchor="w")
+        self.cv.create_window(x1, y1, window=self.reply_frame, width=x2 - x1, height=y2 - y1, anchor="nw")
+        self.reply_entry.bind("<Button-1>", self.begin_reply)
+        self.reply_placeholder.bind("<Button-1>", self.begin_reply)
+        self.reply_entry.bind("<Return>", lambda e: "break")  # 只点发送，避免中文输入法回车选字误发送。
+        self.reply_value.trace_add("write", self.reply_changed)
+        self.reply_hint = self.cv.create_text(pad, box["status_y"], text="", anchor="w", fill=MUTED, font=self.app.font(max(14, int(px * 0.7))))
+        self.reply_cancel = self.cv.create_text(self.w - pad, box["status_y"], text="", anchor="e", fill=MUTED,
+                                               font=self.app.font(max(14, int(px * 0.7))), tags="reply_cancel")
+        self.cv.tag_bind("reply_cancel", "<Button-1>", lambda e: self.cancel_reply())
+        self.refresh_reply()
+        return box["text_bottom"] - int(px * 0.5)
+
+    def reply_text(self):
+        return self.reply_value.get().strip() if hasattr(self, "reply_value") else ""
+
+    def reply_busy(self):
+        return self.reply_allowed and (self.editing or self.sending or bool(self.reply_text()))
+
+    def can_submit_reply(self):
+        text = self.reply_text()
+        retry = self.reply_retryable and text == self.last_reply_text
+        return not self.sending and 1 <= len(text) <= 200 and (not self.reply_missing or retry)
+
+    def begin_reply(self, event=None, force_keyboard=False):
+        if self.sending or (self.reply_missing and not self.reply_retryable):
+            return "break"
+        first = not self.editing
+        self.editing = True
+        self.app.reply_editing_card = self
+        self.refresh_reply()  # 先把只读框变成可编辑，再设置系统/Tk 输入焦点。
+        try:
+            if WIN:
+                u = ctypes.windll.user32
+                self.win.update_idletasks()
+                hwnd = u.GetParent(self.win.winfo_id()) or self.win.winfo_id()
+                previous = u.GetForegroundWindow()
+                if first:
+                    self.focus_before = previous if previous != hwnd else None
+                u.SetWindowLongW(hwnd, -20, u.GetWindowLongW(hwnd, -20) & ~0x08000000)
+                u.SetForegroundWindow(hwnd)
+            else:
+                previous = get_x11_reply_focus(self.app)
+                if first:
+                    self.focus_before = previous
+            self.reply_entry.focus_force()  # 只由学生主动点击触发，不在收到消息时取焦点。
+            if not WIN:
+                activate_x11_reply_focus(previous, self.win, self.reply_entry)
+        except Exception:
+            self.reply_status = "请再次点输入框，再用屏幕键盘回复"
+        if first or force_keyboard:
+            self._request_reply_keyboard()
+        self.refresh_reply()
+
+    def open_reply_keyboard(self):
+        return self.begin_reply(force_keyboard=True)
+
+    def _request_reply_keyboard(self):
+        if self.keyboard_opening:
+            return
+        self.keyboard_attempt += 1
+        attempt = self.keyboard_attempt
+        gen = getattr(self.app, "session_gen", 0)
+        self.keyboard_opening, self.keyboard_status = True, "正在打开屏幕键盘…"
+        cancelled = self.keyboard_cancel = threading.Event()
+
+        def run():
+            try:
+                ok, hint = show_reply_keyboard(cancelled=cancelled)
+            except Exception:
+                ok, hint = False, "未能打开键盘，请从大屏工具栏打开屏幕键盘"
+            self.app.inbox.put(("keyboard_result", {"gen": gen, "id": self.mid, "card": self,
+                                "attempt": attempt, "ok": ok, "hint": hint}))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def keyboard_result(self, result):
+        if (result.get("attempt") != self.keyboard_attempt or not self.keyboard_opening
+                or not self.editing or self.app.cards.get(self.mid) is not self):
+            return
+        self.keyboard_opening = False
+        self.keyboard_status = result.get("hint") or "请使用屏幕键盘输入"
+        self.refresh_reply()
+
+    def restore_reply_focus(self):
+        if WIN:
+            try:
+                u = ctypes.windll.user32
+                hwnd = u.GetParent(self.win.winfo_id()) or self.win.winfo_id()
+                u.SetWindowLongW(hwnd, -20, u.GetWindowLongW(hwnd, -20) | 0x08000000)
+                if self.focus_before and u.IsWindow(self.focus_before) and u.GetForegroundWindow() == hwnd:
+                    u.SetForegroundWindow(self.focus_before)
+            except Exception:
+                pass
+        elif self.focus_before is not None and hasattr(self, "reply_entry"):
+            restore_x11_reply_focus(self.focus_before, self.win, self.reply_entry)
+        self.focus_before = None
+
+    def reply_changed(self, *args):
+        if not self.sending:
+            self.reply_status = ""
+            self.keyboard_status = ""
+        self.refresh_reply()
+
+    def refresh_reply(self):
+        if not hasattr(self, "reply_entry"):
+            return
+        text = self.reply_text()
+        if self.editing or text:
+            self.reply_placeholder.place_forget()
+        else:
+            self.reply_placeholder.place(x=10, rely=0.5, anchor="w")
+        # 取消后回到只读状态，即使外部窗口已消失也不会继续把翻页笔按键写进输入框。
+        self.reply_entry.configure(state="disabled" if self.sending else "normal" if self.editing else "readonly",
+                                   takefocus=1 if self.editing and not self.sending else 0)
+        self.cv.itemconfigure("reply_ack_bg", fill="#b3bfb9" if self.reply_busy() else GREEN)
+        self.cv.itemconfigure("reply_send_bg", fill="#3b82f6" if self.can_submit_reply() else "#b5cdea")
+        self.cv.itemconfigure("reply_send_text", text="发送中" if self.sending else "发送")
+        self.cv.itemconfigure("reply_keyboard_bg", fill="#a8b5be" if self.sending or self.keyboard_opening else "#647e92")
+        self.cv.itemconfigure("reply_keyboard_text", text="稍候" if self.keyboard_opening else "键盘")
+        self.cv.itemconfigure(self.reply_cancel, text="取消编辑" if self.reply_busy() and not self.sending else "")
+        if self.sending:
+            hint = "正在发送，文字会保留到收到确认"
+        elif self.reply_missing and not (self.reply_retryable and text == self.last_reply_text):
+            hint = "这条消息当前不能回复，草稿已保留"
+        elif self.reply_status:
+            hint = self.reply_status
+        elif len(text) > 200:
+            hint = "回复最多 200 字，请删减后发送（现有 %d 字）" % len(text)
+        elif self.keyboard_status:
+            hint = self.keyboard_status
+        else:
+            hint = "大屏端 · 回复会发给老师 · %d/200 字" % len(text)
+        font = self.app.font(max(14, int(self.reply_box["px"] * 0.7)))
+        room = self.w - 2 * self.reply_box["pad"] - self.reply_box["px"] * 4.5
+        self.cv.itemconfigure(self.reply_hint, text=ellipsis(hint, font, room), fill="#b45309" if self.reply_missing or len(text) > 200 else MUTED)
+
+    def cancel_reply(self):
+        if self.sending:
+            return
+        self.reply_value.set("")
+        self.editing, self.reply_retryable = False, False
+        self.last_reply_text, self.reply_status = None, ""
+        self.keyboard_attempt += 1  # 取消后忽略还在后台打开键盘的旧结果。
+        if self.keyboard_cancel is not None:
+            self.keyboard_cancel.set()
+        self.keyboard_opening, self.keyboard_status = False, ""
+        self.restore_reply_focus()
+        if self.reply_missing:
+            self.app.close(self.mid)
+        else:
+            self.refresh_reply()
+
+    def confirm_received(self):
+        if not self.reply_busy():
+            self.app.confirm(self.mid)
+
+    def submit_reply(self):
+        if not self.can_submit_reply():
+            self.refresh_reply()
+            return
+        self.sending, self.reply_retryable = True, False
+        self.reply_attempt += 1
+        self.last_reply_text = self.reply_text()
+        self.refresh_reply()
+        send_reply(self.app, self, self.last_reply_text, self.reply_attempt)
+
+    def reply_result(self, result):
+        if result.get("attempt") != self.reply_attempt or not self.sending:
+            return
+        self.sending = False
+        if result.get("ok"):
+            # 暂存本地确认，防止请求前已发出的旧 poll 把刚回复的消息重新弹出来。
+            self.app.handled.add(self.mid)
+            self.app.close(self.mid)
+            self.app.inbox.put(("tip", "回复已发送给老师"))
+            return
+        self.reply_retryable = bool(result.get("retryable"))
+        self.reply_missing = self.reply_missing or bool(result.get("unavailable"))
+        self.reply_status = result.get("error") or "发送失败，请稍后再试"
+        self.refresh_reply()
+
+    def mark_reply_missing(self):
+        self.reply_missing = True
+        self.refresh_reply()
+
+    def close(self):
+        self.keyboard_attempt += 1
+        if self.keyboard_cancel is not None:
+            self.keyboard_cancel.set()
+        self.keyboard_opening = False
+        self.restore_reply_focus()
+        super().close()
 
     def expand(self, app, m):
         """右下角小卡片点"看全文"：换成大窗（不再播报）"""
@@ -1983,39 +2539,130 @@ class ImageCard(Card):
 
 
 class FileCard(Card):
-    """老师发来的文档：先下载到桌面"班级文件"，点"打开"用一体机自带的软件（WPS/Office）打开"""
+    """老师发来的文档或图片：
+    - 普通文档：先下载到桌面"班级文件"，点"打开"用一体机自带软件（WPS/Office）打开；
+    - 图片（direct_image=True）：课间直接在大屏弹出高清大图（上课时在角落安静提示，点"看大图"展开），同时后台存一份原图到桌面"班级文件"。"""
 
-    def __init__(self, app, m):
+    def __init__(self, app, m, predownloaded=None):
+        self.m = m
         d = m.get("data") or {}
         popup = bool(m.get("popup"))
-        super().__init__(app, "file", f"{m['sender']} · {m['time']}", popup,
-                         (int(app.sw * 0.5), int(app.sh * 0.42)) if popup else None)
-        self.mid, self.path, self.want_open, self.failed = m["id"], None, False, False
-        px = int(self.h * 0.06) if popup else 16
-        y = self.h - px * 2.2
-        if popup:
-            self.button(self.w / 2 - px * 4, y, "打开", self.open, px)
-            self.button(self.w / 2 + px * 4, y, "关闭", lambda: app.confirm(self.mid), px, color="#9aa6b5")
-        else:
-            self.button(self.w - px * 9, y, "打开", self.open, px)
-            self.button(self.w - px * 3.4, y, "关闭", lambda: app.confirm(self.mid), px, color="#9aa6b5")
+        self.direct_img = bool(d.get("direct_image"))
         name, size = d.get("name", "文件"), d.get("size", "")
-        top, bottom = self.band + 8, y - px * 1.6
-        if popup:
-            self.text_block(name, top, top + (bottom - top) * 0.7, int(self.h * 0.09))
-            sy = top + (bottom - top) * 0.85
-            self.status = self.cv.create_text(self.w / 2, sy, text=f"{size}　下载中…", fill=MUTED, font=app.font(int(self.h * 0.045)))
-        else:
-            pad = 20
-            self.cv.create_text(pad, self.band + 30, text=ellipsis(name, app.font(22, True), self.w - pad * 2), anchor="w",
-                                fill=INK, font=app.font(22, True))
-            self.status = self.cv.create_text(pad, self.band + 64, text=f"{size}　下载中…", anchor="w", fill=MUTED, font=app.font(15))
+        fid = d.get("file", "")
+        self.mid, self.path, self.want_open, self.failed = m["id"], None, False, False
+        self.photo = None
         self.size = size
-        threading.Thread(target=self.fetch, args=(d.get("file", ""), name), daemon=True).start()
+        self.file_name = name
+        self.session_gen = getattr(app, "session_gen", 0)
+        if self.direct_img and popup:
+            super().__init__(app, "file_img", f"{m['sender']} · {m['time']}", True,
+                             (int(app.sw * 0.90), int(app.sh * 0.88)))
+            fs = int(self.band * 0.4)
+            title_x = fs * 2.1 + app.font(fs, True).measure("老师发来图片") + fs * 0.9
+            max_nw = max(120, self.w - title_x - app.font(int(fs * 0.8)).measure(f"{m['sender']} · {m['time']}") - fs * 2.2)
+            self.cv.create_text(title_x, self.band / 2, text=ellipsis(name, app.font(int(fs * 0.76), True), max_nw),
+                                anchor="w", fill="#e6fff5", font=app.font(int(fs * 0.76), True))
+            px = max(17, int(self.h * 0.032))
+            y = self.h - px * 1.7
+            close_w = app.font(px, True).measure("关闭") + px * 2.6
+            open_w = app.font(px, True).measure("用系统软件打开") + px * 2.6
+            rx_close = self.w - 24 - close_w / 2
+            rx_open = rx_close - close_w / 2 - 14 - open_w / 2
+            self.button(rx_open, y, "用系统软件打开", self.open, px, color="#0ea5e9")
+            self.button(rx_close, y, "关闭", lambda: app.confirm(self.mid), px, color="#9aa6b5")
+            self.status = self.cv.create_text(28, y, text=f"{size}　正在保存到桌面「班级文件」…", anchor="w",
+                                              fill=MUTED, font=app.font(max(13, int(px * 0.76))))
+            img_top, img_bot = self.band + 14, int(y - px * 1.45)
+            round_rect(self.cv, 22, img_top, self.w - 22, img_bot, 16, fill="#f8fafc", outline="#e2e8f0", width=1)
+            self.img_center = (self.w / 2, (img_top + img_bot) / 2)
+            self.area = (max(200, int(self.w - 60)), max(160, int(img_bot - img_top - 16)))
+            self.loading = self.cv.create_text(self.img_center[0], self.img_center[1], text="图片加载中…",
+                                               fill=MUTED, font=app.font(int(self.h * 0.035), True))
+            threading.Thread(target=self.fetch_preview, args=(fid,), daemon=True).start()
+        else:
+            super().__init__(app, "file_img" if self.direct_img else "file", f"{m['sender']} · {m['time']}", popup,
+                             (int(app.sw * 0.5), int(app.sh * 0.42)) if popup else None)
+            px = int(self.h * 0.06) if popup else 16
+            y = self.h - px * 2.2
+            if popup:
+                self.button(self.w / 2 - px * 4, y, "打开", self.open, px)
+                self.button(self.w / 2 + px * 4, y, "关闭", lambda: app.confirm(self.mid), px, color="#9aa6b5")
+            elif self.direct_img:
+                self.button(self.w - px * 9.5, y, "看大图", self.expand_image, px, color=GREEN)
+                self.button(self.w - px * 3.4, y, "关闭", lambda: app.confirm(self.mid), px, color="#9aa6b5")
+            else:
+                self.button(self.w - px * 9, y, "打开", self.open, px)
+                self.button(self.w - px * 3.4, y, "关闭", lambda: app.confirm(self.mid), px, color="#9aa6b5")
+            top, bottom = self.band + 8, y - px * 1.6
+            if popup:
+                self.text_block(name, top, top + (bottom - top) * 0.7, int(self.h * 0.09))
+                sy = top + (bottom - top) * 0.85
+                self.status = self.cv.create_text(self.w / 2, sy, text=f"{size}　下载中…", fill=MUTED, font=app.font(int(self.h * 0.045)))
+            else:
+                pad = 20
+                self.cv.create_text(pad, self.band + 30, text=ellipsis(name, app.font(22, True), self.w - pad * 2), anchor="w",
+                                    fill=INK, font=app.font(22, True))
+                self.status = self.cv.create_text(pad, self.band + 64, text=f"{size}　下载中…", anchor="w", fill=MUTED, font=app.font(15))
+        if predownloaded and (predownloaded[0] or predownloaded[1]):
+            self.done(predownloaded[0])
+        else:
+            threading.Thread(target=self.fetch, args=(fid, name), daemon=True).start()
+
+    def expand_image(self):
+        """上课时右下角小卡片点"看大图"：在屏幕中央展开高清大图窗（不发声，复用已下载好的文件）"""
+        app = self.app
+        pre = (self.path, self.failed) if (self.path or self.failed) else None
+        m2 = dict(self.m, popup=True, voice=False)
+        app.close(self.mid)
+        app.cards[self.mid] = FileCard(app, m2, predownloaded=pre)
+        app.relayout()
+
+    def fetch_preview(self, fid):
+        try:
+            import base64
+            fmt = "png" if tk.TkVersion >= 8.6 else "gif"
+            q_cls = urllib.parse.quote(str(CLASS))
+            q_key = urllib.parse.quote(str(KEY))
+            url = f"{SERVER}/files-img/{urllib.parse.quote(str(fid))}?class={q_cls}&key={q_key}&w={self.area[0]}&h={self.area[1]}&fmt={fmt}"
+            with urllib.request.urlopen(url, timeout=30) as r:
+                data = base64.b64encode(r.read())
+            if getattr(self.app, "session_gen", 0) != self.session_gen:
+                return
+            self.app.root.after(0, lambda: self.show_preview(data))
+        except Exception as e:
+            log(f"图片直显预览加载失败：{e}")
+            if getattr(self.app, "session_gen", 0) == self.session_gen:
+                self.app.root.after(0, self.preview_fallback)
+
+    def show_preview(self, data):
+        try:
+            if not self.win.winfo_exists():
+                return
+            self.photo = tk.PhotoImage(data=data)
+            self.cv.delete(self.loading)
+            self.cv.create_image(self.img_center[0], self.img_center[1], image=self.photo)
+        except tk.TclError as e:
+            log(f"图片直显绘制失败：{e}")
+            self.preview_fallback()
+
+    def preview_fallback(self):
+        try:
+            if not self.win.winfo_exists():
+                return
+            if self.path and self.path.lower().endswith((".png", ".gif")) and os.path.isfile(self.path):
+                self.photo = tk.PhotoImage(file=self.path)
+                self.cv.delete(self.loading)
+                self.cv.create_image(self.img_center[0], self.img_center[1], image=self.photo)
+                return
+            self.cv.itemconfig(self.loading, text=f"{self.file_name}\n（可点右下角「用系统软件打开」查看）")
+        except tk.TclError:
+            pass
 
     def fetch(self, fid, name):
         path = download_file(fid, name)
-        self.app.root.after(0, lambda: self.done(path))
+        if getattr(self.app, "session_gen", 0) == self.session_gen:
+            self.app.root.after(0, lambda: self.done(path))
 
     def done(self, path):
         self.path, self.failed = path, not path
@@ -2125,7 +2772,8 @@ class Standby:
         float_window(self.win)
         cv = self.cv = tk.Canvas(self.win, width=sw, height=sh, highlightthickness=0, bg=self.BG1)
         cv.pack()
-        cv.bind("<Button-1>", lambda e: app.hide_standby())
+        self.pnote_hits = []  # ((x1, y1, x2, y2), action, payload)
+        cv.bind("<Button-1>", self.on_click)
         u = self.u = sh / 100
         F = lambda px, b=True: app.font(int(px * u), b)
         gradient(cv, 0, 0, sw, sh, self.BG1, self.BG2, vertical=True, steps=120)
@@ -2208,40 +2856,103 @@ class Standby:
                 round_rect(cv, x, y - 0.4 * u, x + w, y + 3.4 * u, 1.9 * u, fill="#243a68", width=0)
                 cv.create_text(x + w / 2, y + 1.5 * u, text=t, fill=self.SOFT, font=f)
                 x += w + 1 * u
-        # ---- 右栏：今日作业（白卡片）、公告、本周之星 ----
+        # ---- 右栏：今日作业（白卡片）、家长便签、公告、本周之星 ----
         quote, stars, msgs = board.get("quote"), board.get("stars") or [], board_msgs(board)[:4]
+        p_unread, p_done = board_pnotes(board) if app.pnotes_allowed() else ([], [])
+        has_pn = bool(p_unread or p_done)
         bottom = sh - (15 if quote else 8) * u
         rx = mid + 2 * u
+        pn_rows = min(2, len(p_unread)) if p_unread else 0
+        pn_h = ((4.6 + pn_rows * 5.0 + (2.8 if len(p_unread) > 2 else 0.8)) * u) if p_unread else (6.2 * u if p_done else 0)
+        if has_pn and len(msgs) > 2:
+            msgs = msgs[:2]
         msg_h = (3.6 + 4.6 * len(msgs)) * u if msgs else 0
-        extra = (11 * u if stars else 0) + (msg_h + 1.6 * u if msgs else 0)
-        hw_bot = bottom - extra
+        extra = (11 * u if stars else 0) + (msg_h + 1.6 * u if msgs else 0) + (pn_h + 1.6 * u if has_pn else 0)
+        hw_bot = max(24 * u, bottom - extra)
         round_rect(cv, rx, 6 * u, R, hw_bot, 3 * u, fill="#ffffff", width=0)
         total = board.get("total_minutes") or 0
-        cv.create_text(rx + 3 * u, 10.5 * u, text="今日作业", anchor="w", fill=INK, font=F(3.2))
-        if total:
-            cv.create_text(R - 3 * u, 10.5 * u, text=f"共约 {total} 分钟", anchor="e", fill="#0f7a53", font=F(2.6))
         items = board.get("homework") or []
-        y, f_c = 16.5 * u, F(2.9, False)
-        if not items:
-            cv.create_text((rx + R) / 2, (6 * u + hw_bot) / 2, text="今天还没有布置作业", fill=MUTED, font=F(3))
-        for hw in items:
-            cw = R - rx - 24 * u
-            lines = wrap(hw["content"], f_c, cw)[:2]
-            h = max(6.2 * u, len(lines) * 4.2 * u + 2.2 * u)
-            if y + h > hw_bot - 2 * u:
-                cv.create_text(rx + 3 * u, y + 1.5 * u, text="……", anchor="w", fill=MUTED, font=f_c)
-                break
-            color = SUBJ_COLOR.get(hw["subject"], "#16a571")
-            round_rect(cv, rx + 2.4 * u, y, R - 2.4 * u, y + h, 1.8 * u, fill="#f4f7fb", width=0)
-            round_rect(cv, rx + 3.6 * u, y + h / 2 - 2 * u, rx + 11.6 * u, y + h / 2 + 2 * u, 1.4 * u, fill=color, width=0)
-            cv.create_text(rx + 7.6 * u, y + h / 2, text=hw["subject"], fill="#ffffff", font=F(2.3))
-            ty = y + h / 2 - (len(lines) - 1) * 2.1 * u
-            for k, line in enumerate(lines):
-                cv.create_text(rx + 13.6 * u, ty + k * 4.2 * u, text=line, anchor="w", fill=INK, font=f_c)
-            if hw.get("minutes"):
-                cv.create_text(R - 4 * u, y + h / 2, text=f"{hw['minutes']}′", anchor="e", fill=MUTED, font=F(2.4))
-            y += h + 1.4 * u
+        splan = board.get("study_plan") or []
+        y_hw_head = 10.5 * u
+        if splan:
+            cv.create_text(rx + 3 * u, 10.2 * u, text="今日自习安排", anchor="w", fill="#b45309", font=F(2.8))
+            sy, f_sp = 14.6 * u, F(2.55, False)
+            max_sp_bot = (hw_bot - 6 * u) if not items else min(hw_bot * 0.48, 14.6 * u + 19 * u)
+            for sp in splan:
+                tag_txt = f"{sp.get('slot_label') or '自习'}·{sp.get('subject') or ''}".strip("·")
+                f_tag = F(2.05)
+                tag_w = max(11 * u, f_tag.measure(tag_txt) + 2.4 * u)
+                cw_sp = max(12 * u, R - rx - tag_w - 8.2 * u)
+                lines = wrap(sp.get("content") or "", f_sp, cw_sp)[:2]
+                rh_sp = max(5.4 * u, len(lines) * 3.7 * u + 1.8 * u)
+                if sy + rh_sp > max_sp_bot:
+                    break
+                scol = SUBJ_COLOR.get(sp.get("subject", ""), "#d97706")
+                round_rect(cv, rx + 2.4 * u, sy, R - 2.4 * u, sy + rh_sp, 1.6 * u, fill="#fffbeb", outline="#fde68a", width=1)
+                round_rect(cv, rx + 3.4 * u, sy + rh_sp / 2 - 1.75 * u, rx + 3.4 * u + tag_w, sy + rh_sp / 2 + 1.75 * u, 1.2 * u, fill=scol, width=0)
+                cv.create_text(rx + 3.4 * u + tag_w / 2, sy + rh_sp / 2, text=tag_txt, fill="#ffffff", font=f_tag)
+                ty = sy + rh_sp / 2 - (len(lines) - 1) * 1.85 * u
+                for k, ln in enumerate(lines):
+                    cv.create_text(rx + 4.8 * u + tag_w, ty + k * 3.7 * u, text=ln, anchor="w", fill=INK, font=f_sp)
+                sy += rh_sp + 1.1 * u
+            cv.create_line(rx + 3 * u, sy + 0.5 * u, R - 3 * u, sy + 0.5 * u, fill="#e5eaf0", width=1)
+            y_hw_head = sy + 4.2 * u
+        if y_hw_head < hw_bot - 4 * u:
+            cv.create_text(rx + 3 * u, y_hw_head, text="今日作业", anchor="w", fill=INK, font=F(3.2 if not splan else 2.9))
+            if total:
+                cv.create_text(R - 3 * u, y_hw_head, text=f"共约 {total} 分钟", anchor="e", fill="#0f7a53", font=F(2.6 if not splan else 2.4))
+            y, f_c = y_hw_head + (6.0 if not splan else 5.0) * u, F(2.9 if not splan else 2.7, False)
+            if not items:
+                empty_y = (6 * u + hw_bot) / 2 if not splan else (y_hw_head + 2 * u + hw_bot) / 2
+                if empty_y < hw_bot - 2 * u:
+                    cv.create_text((rx + R) / 2, empty_y, text="今天还没有布置作业", fill=MUTED, font=F(3 if not splan else 2.5))
+            for hw in items:
+                cw = R - rx - 24 * u
+                lines = wrap(hw["content"], f_c, cw)[:2]
+                h = max(6.2 * u, len(lines) * 4.2 * u + 2.2 * u)
+                if y + h > hw_bot - 2 * u:
+                    cv.create_text(rx + 3 * u, y + 1.5 * u, text="……", anchor="w", fill=MUTED, font=f_c)
+                    break
+                color = SUBJ_COLOR.get(hw["subject"], "#16a571")
+                round_rect(cv, rx + 2.4 * u, y, R - 2.4 * u, y + h, 1.8 * u, fill="#f4f7fb", width=0)
+                round_rect(cv, rx + 3.6 * u, y + h / 2 - 2 * u, rx + 11.6 * u, y + h / 2 + 2 * u, 1.4 * u, fill=color, width=0)
+                cv.create_text(rx + 7.6 * u, y + h / 2, text=hw["subject"], fill="#ffffff", font=F(2.3))
+                ty = y + h / 2 - (len(lines) - 1) * 2.1 * u
+                for k, line in enumerate(lines):
+                    cv.create_text(rx + 13.6 * u, ty + k * 4.2 * u, text=line, anchor="w", fill=INK, font=f_c)
+                if hw.get("minutes"):
+                    cv.create_text(R - 4 * u, y + h / 2, text=f"{hw['minutes']}′", anchor="e", fill=MUTED, font=F(2.4))
+                y += h + 1.4 * u
         y = hw_bot + 1.6 * u
+        if has_pn:  # 家长便签（晚自习可显示；点击收到或已读不收起看板）
+            round_rect(cv, rx, y, R, y + pn_h, 2.4 * u, fill="#332612", outline="#f59e0b", width=2)
+            cv.create_text(rx + 2.6 * u, y + 2.5 * u, text=f"家长便签（{len(p_unread)} 未读）" if p_unread else "家长便签", anchor="w", fill=self.GOLD, font=F(2.2))
+            if p_done:
+                dx1, dy1, dx2, dy2 = R - 15.5 * u, y + 0.8 * u, R - 2 * u, y + 4.0 * u
+                round_rect(cv, dx1, dy1, dx2, dy2, 1.4 * u, fill="#4c3818", outline="#b45309", width=1)
+                cv.create_text((dx1 + dx2) / 2, (dy1 + dy2) / 2, text=f"今日已读 ({len(p_done)})", fill="#fde68a", font=F(1.7))
+                self.pnote_hits.append(((dx1, dy1, dx2, dy2), "panel", "done"))
+            if p_unread:
+                py_ = y + 4.8 * u
+                f_nm, f_tx = F(2.2), F(2.1, False)
+                for n in p_unread[:2]:
+                    bx1, by1, bx2, by2 = R - 9.4 * u, py_, R - 2.2 * u, py_ + 4.0 * u
+                    round_rect(cv, rx + 2.0 * u, py_ - 0.3 * u, R - 1.8 * u, py_ + 4.3 * u, 1.4 * u, fill="#423117", width=0)
+                    head = f"{n['student']}（{n.get('role', '家长')}）"
+                    cv.create_text(rx + 3.2 * u, py_ + 2.0 * u, text=head, anchor="w", fill="#ffffff", font=f_nm)
+                    tx = rx + 3.2 * u + f_nm.measure(head) + 1.2 * u
+                    cv.create_text(tx, py_ + 2.0 * u, text=ellipsis(n.get("text") or "", f_tx, bx1 - tx - 1.2 * u), anchor="w", fill="#fde68a", font=f_tx)
+                    round_rect(cv, bx1, by1, bx2, by2, 1.2 * u, fill="#16a571", width=0)
+                    cv.create_text((bx1 + bx2) / 2, (by1 + by2) / 2, text="收到", fill="#ffffff", font=F(1.9))
+                    self.pnote_hits.append(((bx1, by1, bx2, by2), "confirm", n))
+                    py_ += 5.0 * u
+                if len(p_unread) > 2:
+                    cv.create_text(rx + 3.2 * u, py_ + 0.8 * u, text=f"还有 {len(p_unread) - 2} 条未读，点此查看全部 ▸", anchor="w", fill="#fcd34d", font=F(1.8))
+                self.pnote_hits.append(((rx, y, R, y + pn_h), "panel", "unread"))
+            else:
+                cv.create_text(rx + 2.6 * u, y + 4.6 * u, text=f"暂无未读便签 · 点此查看今日已读 ({len(p_done)})", anchor="w", fill="#fde68a", font=F(2.0, False))
+                self.pnote_hits.append(((rx, y, R, y + pn_h), "panel", "done"))
+            y += pn_h + 1.6 * u
         if msgs:  # 公告与留言：一条一行，太长的结尾用省略号
             round_rect(cv, rx, y, R, y + msg_h, 2.4 * u, fill="#3a2f12", width=0)
             f_l, f_t = F(2.2), F(2.5, False)
@@ -2337,6 +3048,16 @@ class Standby:
             if frac is not None and frac > 0.01:
                 self.bar = round_rect(cv, x1, y1, x1 + (x2 - x1) * frac, y2, 0.9 * u, fill=self.GREEN, width=0)
         self.win.after(1000, self.tick)
+
+    def on_click(self, e):
+        for (x1, y1, x2, y2), act, payload in self.pnote_hits:
+            if x1 <= e.x <= x2 and y1 <= e.y <= y2:
+                if act == "confirm":
+                    self.app.open_parent_confirm(payload)
+                else:
+                    self.app.open_parent_panel(tab=payload)
+                return
+        self.app.hide_standby()
 
     def close(self):
         try:
@@ -2466,8 +3187,8 @@ class DayStandby:
             float_window(self.win)
         cv = self.cv = tk.Canvas(self.win, width=sw, height=sh, highlightthickness=0, bg=self.BG1)
         cv.pack()
-        if not desk:
-            cv.bind("<Button-1>", lambda e: app.hide_standby())
+        self.pnote_hits = []  # ((x1, y1, x2, y2), action, payload)
+        cv.bind("<Button-1>", self.on_click)
         u = self.u = sh / 100
         F = self.F = lambda px, b=True: app.font(int(px * u), b)
         gradient(cv, 0, 0, sw, sh, self.BG1, self.BG2, steps=100)
@@ -2496,23 +3217,47 @@ class DayStandby:
         mid = sw * 0.62
         round_rect(cv, L, top, mid - 1.2 * u, bottom, 3 * u, fill=self.CARD, width=0)
         total = board.get("total_minutes") or 0
-        cv.create_text(L + 3 * u, top + 4.6 * u, text="今日作业", anchor="w", fill=INK, font=F(2.9))
-        if total:
-            cv.create_text(mid - 4 * u, top + 4.6 * u, text=f"共约 {total} 分钟", anchor="e", fill="#0f7a53", font=F(2.3))
-        items, y, f_c = board.get("homework") or [], top + 9.5 * u, F(2.5, False)
-        if not items:
-            cv.create_text((L + mid) / 2, (top + bottom) / 2 + 2 * u, text="今天还没有布置作业", fill=MUTED, font=F(2.6))
-        for hw in items:
-            line = wrap(hw["content"], f_c, mid - L - 22 * u)[0]
-            if y > bottom - 4 * u:
-                break
-            color = SUBJ_COLOR.get(hw["subject"], self.GREEN)
-            round_rect(cv, L + 3 * u, y - 1.7 * u, L + 10 * u, y + 1.7 * u, 1.2 * u, fill=color, width=0)
-            cv.create_text(L + 6.5 * u, y, text=hw["subject"], fill="#ffffff", font=F(2))
-            cv.create_text(L + 12 * u, y, text=line, anchor="w", fill=INK, font=f_c)
-            if hw.get("minutes"):
-                cv.create_text(mid - 4 * u, y, text=f"{hw['minutes']}′", anchor="e", fill=MUTED, font=F(2.1))
-            y += 5.2 * u
+        items = board.get("homework") or []
+        splan = board.get("study_plan") or []
+        hw_head_y = top + 4.6 * u
+        if splan:
+            cv.create_text(L + 3 * u, top + 4.2 * u, text="今日自习安排", anchor="w", fill="#b45309", font=F(2.6))
+            sy, f_sp = top + 8.6 * u, F(2.35, False)
+            max_sp_y = (bottom - 5 * u) if not items else (top + (bottom - top) * 0.48)
+            for sp in splan:
+                if sy > max_sp_y:
+                    break
+                tag_txt = f"{sp.get('slot_label') or '自习'}·{sp.get('subject') or ''}".strip("·")
+                f_tag = F(1.85)
+                tw = max(9.5 * u, f_tag.measure(tag_txt) + 2.0 * u)
+                line = ellipsis(sp.get("content") or "", f_sp, max(10 * u, mid - L - tw - 7.5 * u))
+                scol = SUBJ_COLOR.get(sp.get("subject", ""), "#d97706")
+                round_rect(cv, L + 3 * u, sy - 1.65 * u, L + 3 * u + tw, sy + 1.65 * u, 1.1 * u, fill=scol, width=0)
+                cv.create_text(L + 3 * u + tw / 2, sy, text=tag_txt, fill="#ffffff", font=f_tag)
+                cv.create_text(L + 4.3 * u + tw, sy, text=line, anchor="w", fill=INK, font=f_sp)
+                sy += 4.6 * u
+            cv.create_line(L + 3 * u, sy - 1.0 * u, mid - 4 * u, sy - 1.0 * u, fill=self.LINE, width=1)
+            hw_head_y = sy + 2.4 * u
+        if hw_head_y < bottom - 4 * u:
+            cv.create_text(L + 3 * u, hw_head_y, text="今日作业", anchor="w", fill=INK, font=F(2.9 if not splan else 2.6))
+            if total:
+                cv.create_text(mid - 4 * u, hw_head_y, text=f"共约 {total} 分钟", anchor="e", fill="#0f7a53", font=F(2.3))
+            y, f_c = hw_head_y + 4.9 * u, F(2.5, False)
+            if not items:
+                ey = (top + bottom) / 2 + 2 * u if not splan else (hw_head_y + 2 * u + bottom) / 2
+                if ey < bottom - 2 * u:
+                    cv.create_text((L + mid) / 2, ey, text="今天还没有布置作业", fill=MUTED, font=F(2.6 if not splan else 2.3))
+            for hw in items:
+                line = wrap(hw["content"], f_c, mid - L - 22 * u)[0]
+                if y > bottom - 4 * u:
+                    break
+                color = SUBJ_COLOR.get(hw["subject"], self.GREEN)
+                round_rect(cv, L + 3 * u, y - 1.7 * u, L + 10 * u, y + 1.7 * u, 1.2 * u, fill=color, width=0)
+                cv.create_text(L + 6.5 * u, y, text=hw["subject"], fill="#ffffff", font=F(2))
+                cv.create_text(L + 12 * u, y, text=line, anchor="w", fill=INK, font=f_c)
+                if hw.get("minutes"):
+                    cv.create_text(mid - 4 * u, y, text=f"{hw['minutes']}′", anchor="e", fill=MUTED, font=F(2.1))
+                y += 5.2 * u
         rx, y = mid + 1.2 * u, top
         for c in (board.get("countdowns") or [])[:2]:
             round_rect(cv, rx, y, R, y + 11 * u, 3 * u, fill=self.CARD, width=0)
@@ -2526,21 +3271,58 @@ class DayStandby:
             cv.create_text(R - 3 * u, y + 6.3 * u, text="天", anchor="e", fill=MUTED, font=F(2.2))
             y += 12.4 * u
         msgs = board_msgs(board)
+        p_unread, p_done = board_pnotes(board) if app.pnotes_allowed() else ([], [])
+        has_pn = bool(p_unread or p_done) and y < bottom - 9 * u
         if msgs and y < bottom - 8 * u:
-            round_rect(cv, rx, y, R, bottom, 3 * u, fill="#fff8e6", width=0)
+            msg_bot = min(bottom, y + max(10 * u, (bottom - y) * 0.42)) if has_pn else bottom
+            round_rect(cv, rx, y, R, msg_bot, 3 * u, fill="#fff8e6", width=0)
             cv.create_text(rx + 3 * u, y + 3.4 * u, text="公告与留言" if board.get("notes") else "班级公告", anchor="w", fill="#b46d00", font=F(2.2))
             yy, f, f_l = y + 7.4 * u, F(2.2, False), F(2, True)
             for label, text in msgs:
-                if yy > bottom - 1.8 * u:
+                if yy > msg_bot - 1.8 * u:
                     break
                 lw = f_l.measure(label) + 1.4 * u
                 cv.create_text(rx + 3 * u, yy, text=label, anchor="w", fill="#b46d00", font=f_l)
                 for k, ln in enumerate(wrap_after(text, f, R - rx - 6 * u - lw, R - rx - 6 * u)):
-                    if yy > bottom - 1.8 * u:
+                    if yy > msg_bot - 1.8 * u:
                         break
                     cv.create_text(rx + 3 * u + (lw if k == 0 else 0), yy, text=ln, anchor="w", fill=INK, font=f)
                     yy += 3.4 * u
                 yy += 0.8 * u
+            y = msg_bot + 1.4 * u
+        if has_pn and y < bottom - 8 * u:
+            round_rect(cv, rx, y, R, bottom, 3 * u, fill="#fff9eb", outline="#f59e0b", width=2)
+            cv.create_text(rx + 2.8 * u, y + 3.3 * u, text=f"家长便签（{len(p_unread)} 未读）" if p_unread else "家长便签", anchor="w", fill="#b45309", font=F(2.2))
+            if p_done:
+                dx1, dy1, dx2, dy2 = R - 15.5 * u, y + 1.4 * u, R - 2.2 * u, y + 5.0 * u
+                round_rect(cv, dx1, dy1, dx2, dy2, 1.5 * u, fill="#ffffff", outline="#e2e8f0", width=1)
+                cv.create_text((dx1 + dx2) / 2, (dy1 + dy2) / 2, text=f"今日已读 ({len(p_done)})", fill="#475569", font=F(1.7))
+                self.pnote_hits.append(((dx1, dy1, dx2, dy2), "panel", "done"))
+            if p_unread:
+                py_ = y + 6.4 * u
+                row_h = 8.4 * u
+                f_nm, f_who, f_tx = F(2.2), F(1.7, False), F(2.0, False)
+                shown = 0
+                for n in p_unread:
+                    if py_ + row_h > bottom - 2.8 * u:
+                        break
+                    round_rect(cv, rx + 2.0 * u, py_, R - 2.0 * u, py_ + row_h - 0.8 * u, 1.8 * u, fill="#ffffff", outline="#fde68a", width=1)
+                    bx1, by1, bx2, by2 = R - 10.6 * u, py_ + 1.6 * u, R - 3.2 * u, py_ + row_h - 2.4 * u
+                    cv.create_text(rx + 3.4 * u, py_ + 2.4 * u, text=n["student"], anchor="w", fill=INK, font=f_nm)
+                    nm_w = f_nm.measure(n["student"])
+                    cv.create_text(rx + 4.4 * u + nm_w, py_ + 2.5 * u, text=f"{n.get('role', '家长')} · {n.get('time', '')}", anchor="w", fill=MUTED, font=f_who)
+                    cv.create_text(rx + 3.4 * u, py_ + 5.6 * u, text=ellipsis(n.get("text") or "", f_tx, bx1 - rx - 4.8 * u), anchor="w", fill="#334155", font=f_tx)
+                    round_rect(cv, bx1, by1, bx2, by2, 1.3 * u, fill=self.GREEN, width=0)
+                    cv.create_text((bx1 + bx2) / 2, (by1 + by2) / 2, text="收到", fill="#ffffff", font=F(1.9))
+                    self.pnote_hits.append(((bx1, by1, bx2, by2), "confirm", n))
+                    py_ += row_h
+                    shown += 1
+                if len(p_unread) > shown:
+                    cv.create_text(rx + 3.0 * u, bottom - 2.0 * u, text=f"还有 {len(p_unread) - shown} 条未读，点击查看全部 ▸", anchor="w", fill="#b45309", font=F(1.8))
+                self.pnote_hits.append(((rx, y, R, bottom), "panel", "unread"))
+            else:
+                cv.create_text((rx + R) / 2, (y + 5 * u + bottom) / 2, text=f"当前没有未读便签 · 点击查看今日已读 ({len(p_done)})", fill="#92400e", font=F(2.0, False))
+                self.pnote_hits.append(((rx, y, R, bottom), "panel", "done"))
         if quote:
             qy, f_q, f_b = sh - 7.4 * u, F(2.9), F(2.1, False)
             by = f"—— {quote['by']}" if quote.get("by") else ""
@@ -2609,6 +3391,17 @@ class DayStandby:
         if self.desk and t.tm_sec % 3 == 0:
             DeskLayer.keep(self.win)
         self.win.after(1000, self.tick)
+
+    def on_click(self, e):
+        for (x1, y1, x2, y2), act, payload in self.pnote_hits:
+            if x1 <= e.x <= x2 and y1 <= e.y <= y2:
+                if act == "confirm":
+                    self.app.open_parent_confirm(payload)
+                else:
+                    self.app.open_parent_panel(tab=payload)
+                return
+        if not self.desk:
+            self.app.hide_standby()
 
     def close(self):
         try:
@@ -3900,6 +4693,493 @@ class ToolTab:
             pass
 
 
+class ParentNotesUI:
+    """家长课间留言便签交互层：
+    - 非看板状态且有未读时，在屏幕右下角安静挂一个小信封胶囊（不抢焦点、绝不弹大窗、绝不出声）；
+    - 点开后支持「未读 / 今日已读」双标签切换；
+    - 三重防误点：点「收到」先弹原地轻确认 -> 确认后闪 5 秒深色「点错撤销」条 -> 已读进「今日已读」当天可查可恢复；
+    - 白天上课或考试期间强制立即清场，大屏零痕迹。
+    """
+
+    def __init__(self, app):
+        self.app = app
+        self.pill_win = None
+        self.pill_count = None
+        self.panel_win = None
+        self.panel_tab = "unread"
+        self.panel_page = 0
+        self.panel_sig = None
+        self.panel_close_job = None
+        self.confirm_win = None
+        self.confirm_job = None
+        self.undo_win = None
+        self.undo_note = None
+        self.undo_left = 0
+        self.undo_job = None
+
+    def _work_bottom_right(self):
+        sw, sh = self.app.sw, self.app.sh
+        bottom = int(sh * 0.92)
+        if WIN:
+            try:
+                r = (ctypes.c_long * 4)()
+                if ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0):
+                    bottom = int(r[3])
+            except Exception:
+                pass
+        return sw, sh, bottom
+
+    @staticmethod
+    def _alive(win):
+        try:
+            return bool(win and win.winfo_exists())
+        except tk.TclError:
+            return False
+
+    @staticmethod
+    def _kill(win):
+        if win:
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+
+    def _draw_envelope(self, cv, x, y, w, h, stroke="#ffffff", fill="", lw=2):
+        if fill:
+            round_rect(cv, x, y, x + w, y + h, max(2, h * 0.16), fill=fill, outline=stroke, width=lw)
+        else:
+            round_rect(cv, x, y, x + w, y + h, max(2, h * 0.16), fill="", outline=stroke, width=lw)
+        cv.create_line(x + lw, y + lw, x + w / 2, y + h * 0.56, x + w - lw, y + lw, fill=stroke, width=lw)
+
+    def is_busy(self):
+        return self._alive(self.panel_win) or self._alive(self.confirm_win)
+
+    def hide_all(self):
+        self.close_confirm()
+        self.close_panel()
+        self.close_undo()
+        self.close_pill()
+
+    def close_pill(self):
+        self._kill(self.pill_win)
+        self.pill_win = None
+        self.pill_count = None
+
+    def close_panel(self):
+        if self.panel_win and self.panel_close_job:
+            try:
+                self.panel_win.after_cancel(self.panel_close_job)
+            except Exception:
+                pass
+        self.panel_close_job = None
+        self._kill(self.panel_win)
+        self.panel_win = None
+        self.panel_sig = None
+
+    def close_confirm(self):
+        if self.confirm_win and self.confirm_job:
+            try:
+                self.confirm_win.after_cancel(self.confirm_job)
+            except Exception:
+                pass
+        self.confirm_job = None
+        self._kill(self.confirm_win)
+        self.confirm_win = None
+
+    def close_undo(self):
+        if self.undo_win and self.undo_job:
+            try:
+                self.undo_win.after_cancel(self.undo_job)
+            except Exception:
+                pass
+        self.undo_job = None
+        self._kill(self.undo_win)
+        self.undo_win = None
+        self.undo_note = None
+        self.undo_left = 0
+
+    def sync(self):
+        app = self.app
+        if not app.pnotes_allowed():
+            self.hide_all()
+            return
+        # 巡检被外部清屏关掉的死窗口
+        if self.pill_win and not self._alive(self.pill_win):
+            self.pill_win = self.pill_count = None
+        if self.panel_win and not self._alive(self.panel_win):
+            self.panel_win = self.panel_sig = self.panel_close_job = None
+        if self.confirm_win and not self._alive(self.confirm_win):
+            self.confirm_win = self.confirm_job = None
+        if self.undo_win and not self._alive(self.undo_win):
+            self.undo_win = self.undo_note = self.undo_job = None
+
+        unread, done = board_pnotes(app.board)
+        want_pill = (not app.standby and not app.morning and not app.exam and len(unread) > 0)
+        if want_pill:
+            if not self.pill_win or self.pill_count != len(unread):
+                self._show_pill(len(unread))
+            else:
+                try:
+                    self.pill_win.attributes("-topmost", True)
+                    self.pill_win.lift()
+                except tk.TclError:
+                    self.pill_win = self.pill_count = None
+        else:
+            self.close_pill()
+
+        if self.panel_win:
+            sig = json.dumps([self.panel_tab, self.panel_page, unread, done], sort_keys=True)
+            if sig != self.panel_sig:
+                self.open_panel(tab=self.panel_tab, page=self.panel_page, reset_timer=False)
+            else:
+                try:
+                    self.panel_win.attributes("-topmost", True)
+                    self.panel_win.lift()
+                except tk.TclError:
+                    self.panel_win = None
+        for w in (self.confirm_win, self.undo_win):
+            if self._alive(w):
+                try:
+                    w.attributes("-topmost", True)
+                    w.lift()
+                except tk.TclError:
+                    pass
+
+    def _show_pill(self, count):
+        self.close_pill()
+        app = self.app
+        sw, sh, bottom = self._work_bottom_right()
+        u = sh / 100.0
+        f = app.font(int(max(13, 2.1 * u)), True)
+        label = f"便签 {count}"
+        pw = int(max(98, 6.2 * u + f.measure(label)))
+        ph = int(max(40, 5.2 * u))
+        x = sw - pw - int(max(14, 1.6 * u))
+        y = bottom - ph - int(max(14, 1.8 * u))
+        win = tk.Toplevel(app.root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.geometry(f"{pw}x{ph}+{x}+{y}")
+        float_window(win)
+        if app.x11.composite:
+            try:
+                win.attributes("-alpha", 0.93)
+            except tk.TclError:
+                pass
+        cv = tk.Canvas(win, width=pw, height=ph, bg="#d97706", highlightthickness=0, cursor="hand2")
+        cv.pack()
+        round_rect(cv, 1, 1, pw - 1, ph - 1, ph / 2, fill="#d97706", outline="#fef3c7", width=2)
+        ew, eh = max(16, int(2.4 * u)), max(12, int(1.7 * u))
+        self._draw_envelope(cv, int(1.8 * u), (ph - eh) / 2, ew, eh, stroke="#ffffff", lw=2)
+        cv.create_text(int(1.8 * u) + ew + int(1.0 * u), ph / 2, text=label, anchor="w", fill="#ffffff", font=f)
+        cv.bind("<Button-1>", lambda e: self.toggle_panel())
+        self.pill_win = win
+        self.pill_count = count
+
+    def toggle_panel(self):
+        if self._alive(self.panel_win):
+            self.close_panel()
+        else:
+            self.open_panel(tab="unread")
+
+    def open_panel(self, tab="unread", page=0, reset_timer=True):
+        app = self.app
+        if not app.pnotes_allowed():
+            return
+        unread, done = board_pnotes(app.board)
+        if tab == "unread" and not unread and done:
+            tab = "done"
+        self.panel_tab = tab
+        items = unread if tab == "unread" else done
+        per_page = 4
+        pages = max(1, (len(items) + per_page - 1) // per_page)
+        page = max(0, min(page, pages - 1))
+        self.panel_page = page
+        view_items = items[page * per_page:(page + 1) * per_page]
+
+        self.close_panel()
+        sw, sh, bottom = self._work_bottom_right()
+        u = sh / 100.0
+        pw = int(min(sw - 32, max(440, sw * 0.36)))
+        row_h = int(max(82, 10.2 * u))
+        header_h = int(max(58, 7.2 * u))
+        footer_h = int(max(44, 5.4 * u))
+        body_h = max(row_h, len(view_items) * row_h + int(1.2 * u))
+        ph = min(int(sh * 0.72), header_h + body_h + footer_h)
+        x = sw - pw - int(max(16, 1.8 * u))
+        y = max(16, bottom - ph - int(max(72, 8.6 * u)))
+
+        win = tk.Toplevel(app.root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.geometry(f"{pw}x{ph}+{x}+{y}")
+        float_window(win)
+        cv = tk.Canvas(win, width=pw, height=ph, bg="#fffdf7", highlightthickness=0)
+        cv.pack()
+        cv.create_rectangle(1, 1, pw - 2, ph - 2, outline="#f59e0b", width=2)
+        # 顶栏
+        cv.create_rectangle(2, 2, pw - 2, header_h, fill="#fff6e0", width=0)
+        self._draw_envelope(cv, int(1.8 * u), int(header_h / 2 - 1.0 * u), int(2.6 * u), int(1.9 * u), stroke="#b45309", lw=2)
+        cv.create_text(int(5.2 * u), header_h / 2, text="家长便签", anchor="w", fill="#92400e", font=app.font(int(max(14, 2.3 * u)), True))
+
+        # 标签切换：未读 / 今日已读
+        f_tab = app.font(int(max(12, 1.8 * u)), True)
+        t1_txt = f"未读 ({len(unread)})"
+        t2_txt = f"今日已读 ({len(done)})"
+        t1_w = max(78, f_tab.measure(t1_txt) + int(2.2 * u))
+        t2_w = max(96, f_tab.measure(t2_txt) + int(2.2 * u))
+        close_x = pw - int(3.8 * u)
+        t2_x = close_x - int(2.2 * u) - t2_w
+        t1_x = t2_x - int(1.0 * u) - t1_w
+        ty1, ty2 = int(header_h * 0.2), int(header_h * 0.8)
+        round_rect(cv, t1_x, ty1, t1_x + t1_w, ty2, (ty2 - ty1) / 2,
+                   fill="#d97706" if tab == "unread" else "#ffffff", outline="#f59e0b", width=1, tags="tab_u")
+        cv.create_text(t1_x + t1_w / 2, header_h / 2, text=t1_txt,
+                       fill="#ffffff" if tab == "unread" else "#92400e", font=f_tab, tags="tab_u")
+        round_rect(cv, t2_x, ty1, t2_x + t2_w, ty2, (ty2 - ty1) / 2,
+                   fill="#16a571" if tab == "done" else "#ffffff", outline="#cbd5e1", width=1, tags="tab_d")
+        cv.create_text(t2_x + t2_w / 2, header_h / 2, text=t2_txt,
+                       fill="#ffffff" if tab == "done" else "#475569", font=f_tab, tags="tab_d")
+        cv.create_text(close_x, header_h / 2, text="×", fill="#64748b", font=app.font(int(max(18, 2.8 * u)), True), tags="pclose")
+        cv.tag_bind("tab_u", "<Button-1>", lambda e: self.open_panel(tab="unread", page=0))
+        cv.tag_bind("tab_d", "<Button-1>", lambda e: self.open_panel(tab="done", page=0))
+        cv.tag_bind("pclose", "<Button-1>", lambda e: self.close_panel())
+
+        # 列表主体
+        f_nm = app.font(int(max(14, 2.2 * u)), True)
+        f_sub = app.font(int(max(11, 1.65 * u)), False)
+        f_tx = app.font(int(max(13, 1.95 * u)), False)
+        f_btn = app.font(int(max(12, 1.85 * u)), True)
+        cy = header_h + int(1.0 * u)
+        if not view_items:
+            msg = "当前没有未读家长便签" if tab == "unread" else "今天还没有已读记录"
+            cv.create_text(pw / 2, header_h + body_h / 2, text=msg, fill=MUTED, font=app.font(int(max(13, 2.0 * u)), False))
+        else:
+            pad = int(1.6 * u)
+            btn_w = int(max(76, 8.8 * u)) if tab == "unread" else int(max(86, 9.6 * u))
+            btn_h = int(max(34, 4.4 * u))
+            for idx, n in enumerate(view_items):
+                ry1, ry2 = cy, cy + row_h - int(0.9 * u)
+                fill_c = "#ffffff" if tab == "unread" else "#f8fafc"
+                line_c = "#fde68a" if tab == "unread" else "#e2e8f0"
+                round_rect(cv, pad, ry1, pw - pad, ry2, int(1.4 * u), fill=fill_c, outline=line_c, width=1)
+                bx1 = pw - pad - btn_w - int(1.2 * u)
+                by1 = (ry1 + ry2 - btn_h) / 2
+                max_tw = bx1 - pad - int(2.6 * u)
+                cv.create_text(pad + int(1.4 * u), ry1 + int(2.2 * u), text=n["student"], anchor="w",
+                               fill=INK if tab == "unread" else "#475569", font=f_nm)
+                nm_w = f_nm.measure(n["student"])
+                sub = f"{n.get('role', '家长')} · {n.get('time', '')}" + (f" · 已读 {n.get('acked_time', '')}" if tab == "done" else "")
+                cv.create_text(pad + int(2.4 * u) + nm_w, ry1 + int(2.3 * u), text=sub, anchor="w", fill=MUTED, font=f_sub)
+                lines = wrap(n.get("text") or "", f_tx, max_tw)[:2]
+                ty = ry1 + int(5.1 * u)
+                for ln in lines:
+                    cv.create_text(pad + int(1.4 * u), ty, text=ln, anchor="w",
+                                   fill="#1e293b" if tab == "unread" else "#64748b", font=f_tx)
+                    ty += int(2.4 * u)
+                tag = f"pbtn_{idx}"
+                if tab == "unread":
+                    round_rect(cv, bx1, by1, bx1 + btn_w, by1 + btn_h, int(1.1 * u), fill="#16a571", width=0, tags=tag)
+                    cv.create_text(bx1 + btn_w / 2, by1 + btn_h / 2, text="收到", fill="#ffffff", font=f_btn, tags=tag)
+                    cv.tag_bind(tag, "<Button-1>", lambda e, note=n: self.open_confirm(note))
+                else:
+                    round_rect(cv, bx1, by1, bx1 + btn_w, by1 + btn_h, int(1.1 * u), fill="#e7f7f0", outline="#a7f3d0", width=1, tags=tag)
+                    cv.create_text(bx1 + btn_w / 2, by1 + btn_h / 2, text="恢复未读", fill="#0f7a53", font=f_btn, tags=tag)
+                    cv.tag_bind(tag, "<Button-1>", lambda e, note=n: self.mark_ack(note, False))
+                cy += row_h
+
+        # 底栏（翻页 + 提示）
+        fy = ph - footer_h / 2
+        cv.create_line(2, ph - footer_h, pw - 2, ph - footer_h, fill="#f1ece0")
+        tip_txt = "已读便签当天随时可查，过零点清空" if tab == "done" else "仅在课间和晚自习显示，上课自动隐藏"
+        cv.create_text(int(1.8 * u), fy, text=tip_txt, anchor="w", fill="#7a8699", font=app.font(int(max(11, 1.55 * u)), False))
+        if pages > 1:
+            p_txt = f"{page + 1}/{pages}"
+            cv.create_text(pw - int(11.5 * u), fy, text="上一页", fill="#0f7a53" if page > 0 else "#cbd5e1",
+                           font=f_sub, tags="pprev")
+            cv.create_text(pw - int(6.8 * u), fy, text=p_txt, fill=MUTED, font=f_sub)
+            cv.create_text(pw - int(2.6 * u), fy, text="下一页", fill="#0f7a53" if page < pages - 1 else "#cbd5e1",
+                           font=f_sub, tags="pnext")
+            if page > 0:
+                cv.tag_bind("pprev", "<Button-1>", lambda e: self.open_panel(tab=tab, page=page - 1))
+            if page < pages - 1:
+                cv.tag_bind("pnext", "<Button-1>", lambda e: self.open_panel(tab=tab, page=page + 1))
+
+        self.panel_win = win
+        self.panel_sig = json.dumps([self.panel_tab, self.panel_page, unread, done], sort_keys=True)
+        if reset_timer:
+            self.panel_close_job = win.after(45000, self.close_panel)
+
+    def open_confirm(self, note):
+        """防误点 ①：原地轻确认框"""
+        app = self.app
+        if not app.pnotes_allowed() or not note:
+            return
+        self.close_confirm()
+        sw, sh, bottom = self._work_bottom_right()
+        u = sh / 100.0
+        cw = int(min(sw - 40, max(380, sw * 0.30)))
+        ch = int(max(210, 24 * u))
+        x = sw - cw - int(max(28, 3.2 * u))
+        y = max(24, bottom - ch - int(max(96, 12 * u)))
+        win = tk.Toplevel(app.root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.geometry(f"{cw}x{ch}+{x}+{y}")
+        float_window(win)
+        cv = tk.Canvas(win, width=cw, height=ch, bg="#ffffff", highlightthickness=0)
+        cv.pack()
+        cv.create_rectangle(1, 1, cw - 2, ch - 2, outline="#16a571", width=2)
+        pad = int(2.2 * u)
+        cv.create_text(pad, int(3.4 * u), text=f"确认你是「{note['student']}」本人已看到？", anchor="w",
+                       fill=INK, font=app.font(int(max(15, 2.3 * u)), True))
+        # 内容小框
+        bx1, by1, bx2, by2 = pad, int(6.2 * u), cw - pad, ch - int(8.2 * u)
+        round_rect(cv, bx1, by1, bx2, by2, int(1.4 * u), fill="#f8fafc", outline="#e2e8f0", width=1)
+        f_tx = app.font(int(max(13, 2.0 * u)), False)
+        lines = wrap(note.get("text") or "", f_tx, bx2 - bx1 - int(2.4 * u))[:2]
+        ty = by1 + int(2.4 * u)
+        for ln in lines:
+            cv.create_text(bx1 + int(1.2 * u), ty, text=ln, anchor="w", fill="#334155", font=f_tx)
+            ty += int(2.8 * u)
+        cv.create_text(bx1 + int(1.2 * u), by2 - int(1.6 * u), text=f"{note.get('role', '家长')} · {note.get('time', '')}",
+                       anchor="w", fill=MUTED, font=app.font(int(max(11, 1.55 * u)), False))
+        # 双按钮
+        gap = int(1.4 * u)
+        by_top, by_bot = ch - int(6.6 * u), ch - int(1.8 * u)
+        no_w = int((cw - 2 * pad - gap) * 0.42)
+        yes_x = pad + no_w + gap
+        f_b = app.font(int(max(13, 2.0 * u)), True)
+        round_rect(cv, pad, by_top, pad + no_w, by_bot, int(1.2 * u), fill="#e2e8f0", width=0, tags="cno")
+        cv.create_text(pad + no_w / 2, (by_top + by_bot) / 2, text="点错了", fill="#475569", font=f_b, tags="cno")
+        round_rect(cv, yes_x, by_top, cw - pad, by_bot, int(1.2 * u), fill="#16a571", width=0, tags="cyes")
+        cv.create_text((yes_x + cw - pad) / 2, (by_top + by_bot) / 2, text="是的，已收到", fill="#ffffff", font=f_b, tags="cyes")
+        cv.tag_bind("cno", "<Button-1>", lambda e: self.close_confirm())
+        cv.tag_bind("cyes", "<Button-1>", lambda e, n=note: self._confirm_yes(n))
+        self.confirm_win = win
+        self.confirm_job = win.after(15000, self.close_confirm)
+
+    def _confirm_yes(self, note):
+        self.close_confirm()
+        self.mark_ack(note, True)
+        self.show_undo(note)
+
+    def show_undo(self, note):
+        """防误点 ②：5 秒底部深色即时撤销条"""
+        app = self.app
+        if not app.pnotes_allowed() or not note:
+            return
+        self.close_undo()
+        sw, sh, bottom = self._work_bottom_right()
+        u = sh / 100.0
+        uw = int(min(sw - 32, max(340, sw * 0.28)))
+        uh = int(max(48, 6.0 * u))
+        x = sw - uw - int(max(18, 2.0 * u))
+        y = bottom - uh - int(max(14, 1.8 * u))
+        win = tk.Toplevel(app.root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.geometry(f"{uw}x{uh}+{x}+{y}")
+        float_window(win)
+        cv = tk.Canvas(win, width=uw, height=uh, bg="#1e293b", highlightthickness=0)
+        cv.pack()
+        round_rect(cv, 1, 1, uw - 1, uh - 1, int(1.4 * u), fill="#1e293b", outline="#334155", width=1)
+        f_t = app.font(int(max(13, 1.9 * u)), True)
+        cv.create_text(int(1.8 * u), uh / 2, text=f"已标记「{note['student']}」已读", anchor="w", fill="#f8fafc", font=f_t)
+        bw = int(max(114, 12.8 * u))
+        bh = int(max(30, 3.8 * u))
+        bx1 = uw - bw - int(1.2 * u)
+        by1 = (uh - bh) / 2
+        round_rect(cv, bx1, by1, bx1 + bw, by1 + bh, int(0.9 * u), fill="#f59e0b", width=0, tags="undo_go")
+        btn_txt = cv.create_text(bx1 + bw / 2, uh / 2, text="点错撤销 (5s)", fill="#1e293b",
+                                 font=app.font(int(max(12, 1.75 * u)), True), tags="undo_go")
+        cv.tag_bind("undo_go", "<Button-1>", lambda e: self._undo_click())
+        self.undo_win = win
+        self.undo_note = note
+        self.undo_left = 5
+        self._undo_cv = cv
+        self._undo_txt = btn_txt
+        self.undo_job = win.after(1000, self._undo_tick)
+
+    def _undo_tick(self):
+        if not self._alive(self.undo_win):
+            self.close_undo()
+            return
+        self.undo_left -= 1
+        if self.undo_left <= 0:
+            self.close_undo()
+            return
+        try:
+            self._undo_cv.itemconfig(self._undo_txt, text=f"点错撤销 ({self.undo_left}s)")
+            self.undo_job = self.undo_win.after(1000, self._undo_tick)
+        except tk.TclError:
+            self.close_undo()
+
+    def _undo_click(self):
+        note = self.undo_note
+        self.close_undo()
+        if note:
+            self.mark_ack(note, False)
+
+    def mark_ack(self, note, ack=True):
+        """乐观更新本地列表，同时后台异步通知服务器，不阻塞主线程"""
+        app = self.app
+        nid = note.get("id")
+        url = PNOTE_ACK_URL if ack else PNOTE_UNACK_URL
+        key_snap = KEY
+        gen = getattr(app, "session_gen", 0)
+        if not nid or not url or not key_snap:
+            return
+        old_acked = note.get("acked_at") or 0
+        old_time = note.get("acked_time") or ""
+        now_hm = time.strftime("%H:%M", time.gmtime(time.time() + app.offset + 8 * 3600))
+        for item in (app.board.get("pnotes") or []):
+            if item.get("id") == nid:
+                item["acked_at"] = time.time() if ack else 0
+                item["acked_time"] = now_hm if ack else ""
+        self.sync()
+        if app.standby:
+            app.show_standby(forced=app.standby_forced)
+        if app.deskb:
+            app.sync_desk()
+
+        def run():
+            try:
+                req = urllib.request.Request(
+                    url, data=json.dumps({"id": nid}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Key": key_snap},
+                )
+                with urllib.request.urlopen(req, timeout=8) as r:
+                    res = json.loads(r.read().decode("utf-8"))
+                app.inbox.put(("pnote_ack_result", {"gen": gen, "ok": True, "id": nid, "ack": ack, "res": res}))
+            except Exception as e:
+                log(f"家长便签回执失败：{e}")
+                app.inbox.put(("pnote_ack_result", {"gen": gen, "ok": False, "id": nid, "old_acked": old_acked, "old_time": old_time}))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def handle_ack_result(self, data):
+        app = self.app
+        nid = data.get("id")
+        if data.get("ok"):
+            res = data.get("res") or {}
+            for item in (app.board.get("pnotes") or []):
+                if item.get("id") == nid:
+                    item["acked_at"] = res.get("acked_at") or 0
+                    item["acked_time"] = res.get("acked_time") or ""
+        else:
+            for item in (app.board.get("pnotes") or []):
+                if item.get("id") == nid:
+                    item["acked_at"] = data.get("old_acked") or 0
+                    item["acked_time"] = data.get("old_time") or ""
+            app.inbox.put(("tip", "网络不稳定，状态同步失败，请重试"))
+        self.sync()
+        if app.standby:
+            app.show_standby(forced=app.standby_forced)
+        if app.deskb:
+            app.sync_desk()
+
+
 # ---------------- 桌面云大屏选班绑定窗口 ----------------
 def extract_grade(cls_name):
     """从班级名里提取年级前缀（如 高一、高二、初三、七年级、2026级），班级多时自动分组显示"""
@@ -4227,6 +5507,10 @@ class App:
         self.cards = {}  # 消息 id -> 卡片
         self.offset = 0.0  # 服务器时间 - 本机时间
         self.in_class = False
+        self.day_in_class = False
+        self.in_exam_flag = False
+        self.pnotes_rev = None
+        self.reply_editing_card = None
         self.board = {}
         self.standby = None
         self.deskb = self.desk_sig = None
@@ -4234,6 +5518,7 @@ class App:
         self.standby_at = 0
         self.morning = None  # 早读页
         self.tooltab = None  # 屏幕右边「工具」小把手
+        self.parent_ui = ParentNotesUI(self)  # 家长课间便签角落胶囊与三重防误点弹窗
         self.shooting = False  # 正在截图、上传（要一两秒，别重复截）
         self.morning_dismissed = None
         self.exam, self.exam_played, self.exam_rev, self.awake_at = None, set(), None, 0  # 考试大屏、已播报过的提示、考试安排的版本
@@ -4485,7 +5770,13 @@ class App:
         self.board = {}
         self.desk_sig = None
         self.exam_rev = None
+        self.pnotes_rev = None
         self.in_class = False
+        self.day_in_class = False
+        self.in_exam_flag = False
+        self.reply_editing_card = None
+        self.handled.clear()
+        self.parent_ui.hide_all()
         for mid in list(self.cards):
             self.close(mid)
         self.hide_standby()
@@ -4593,6 +5884,31 @@ class App:
                     gen, reason = data
                     if gen == self.session_gen and self.bound:
                         self.deactivate_class(reason)
+                elif kind == "reply_result":
+                    if data.get("gen") != self.session_gen or not self.bound:
+                        continue
+                    card = self.cards.get(data.get("id"))
+                    if card is data.get("card") and isinstance(card, MessageCard):
+                        try:
+                            card.reply_result(data)
+                        except tk.TclError:
+                            pass  # 窗口已被外部程序关闭，不触碰别的消息窗口。
+                elif kind == "keyboard_result":
+                    if data.get("gen") != self.session_gen or not self.bound:
+                        continue
+                    card = self.cards.get(data.get("id"))
+                    if card is data.get("card") and isinstance(card, MessageCard):
+                        try:
+                            card.keyboard_result(data)
+                        except tk.TclError:
+                            pass
+                elif kind == "pnote_ack_result":
+                    if data.get("gen") != self.session_gen or not self.bound:
+                        continue
+                    try:
+                        self.parent_ui.handle_ack_result(data)
+                    except Exception as e:
+                        log(f"处理家长便签回执出错：{e}")
                 elif kind == "uninstall_ack_result":
                     gen, uid_, res = data
                     if getattr(self, "_uninstall_ack_inflight", None) == uid_:
@@ -4658,6 +5974,10 @@ class App:
                             threading.Thread(target=self.install_font, args=(key,), daemon=True).start()
                     if want != self.family:
                         self.family, self.fonts = want, {}
+                    try:
+                        self.parent_ui.sync()
+                    except Exception as e:
+                        log(f"家长便签同步出错：{e}")
         except queue.Empty:
             pass
         # 根窗口主循环巡检死窗口：即便外部“一键清屏”直接销毁考试窗或听力浮条，0.2 秒内立刻停播音频、上报空闲并解除更新锁
@@ -4740,11 +6060,33 @@ class App:
             # 前一次回执可能已落库但响应丢包，导致轮询不再返回该卸载指令：后台单飞重试确认
             self.schedule_uninstall_ack(p_uid)
         rev = data.get("exam_rev")
+        need_board = False
         if rev and rev != self.exam_rev:  # 老师改了考试安排（或提前结束）：马上重新拉看板
             if self.exam_rev is not None or self.board:
-                threading.Thread(target=self.fetch_board_now, daemon=True).start()
+                need_board = True
             self.exam_rev = rev
         self.in_class = bool(data.get("in_class"))
+        old_blocked = self.day_in_class or self.in_exam_flag
+        self.day_in_class = bool(data.get("day_in_class"))
+        self.in_exam_flag = bool(data.get("in_exam"))
+        new_blocked = self.day_in_class or self.in_exam_flag
+        prev = data.get("pnotes_rev")
+        if prev is not None and prev != self.pnotes_rev:
+            if self.pnotes_rev is not None or self.board:
+                need_board = True
+            self.pnotes_rev = prev
+        if new_blocked and not old_blocked:
+            # 刚进入白天上课或考试：毫秒级立即隐藏角落胶囊和所有家长便签弹窗
+            self.parent_ui.hide_all()
+            if self.standby:
+                self.show_standby(forced=self.standby_forced)
+            if self.deskb:
+                self.sync_desk()
+        elif old_blocked and not new_blocked:
+            # 刚下课或考完：立即拉取最新看板把暂存的家长留言亮出来
+            need_board = True
+        if need_board:
+            threading.Thread(target=self.fetch_board_now, daemon=True).start()
         if data.get("shot") and not self.shooting:  # 班主任在工作台点了"看一眼大屏"
             self.shooting = True
 
@@ -4775,13 +6117,23 @@ class App:
                     self.show_standby(forced=True)
                 continue
             active.add(m["id"])
-            if m["id"] not in self.cards:
+            if m["id"] not in self.cards and m["id"] not in self.handled:
                 self.show(m)
+            card = self.cards.get(m["id"])
+            if isinstance(card, MessageCard) and card.reply_allowed:
+                missing = m.get("reply_allowed") is not True
+                if missing != card.reply_missing:
+                    card.reply_missing = missing
+                    card.refresh_reply()
         for mid in list(self.cards):
             card = self.cards[mid]
             if mid not in active and not (isinstance(card, TimerCard) and card.ended):
-                self.close(mid)
-        for card in self.cards.values():  # 保持在最前面（例如正在放 PPT）
+                if isinstance(card, MessageCard) and card.reply_busy():
+                    card.mark_reply_missing()  # 撤回/过期/已确认都不能吞掉正在输入的草稿。
+                else:
+                    self.close(mid)
+        # 编辑中由 Card.lift 把其他消息降到编辑窗下方，避免反复提升时盖住系统软键盘。
+        for card in sorted(self.cards.values(), key=lambda c: isinstance(c, MessageCard) and c.reply_busy()):
             card.lift()
         if self.listen_bar:
             self.listen_bar.lift()
@@ -5022,10 +6374,31 @@ class App:
         elif self.tooltab:
             self.tooltab.lift()  # 保持在最前面（例如正在放 PPT）
 
+    def pnotes_allowed(self):
+        """白天上课或考试期间严格不显示任何家长便签与角标；课间/午休/晚自习可显示"""
+        if not self.bound or not self.board.get("pnotes_enabled"):
+            return False
+        if self.day_in_class or self.in_exam_flag or self.exam:
+            return False
+        if self.board.get("pnotes_visible") is False:
+            return False
+        return True
+
+    def is_parent_busy(self):
+        return bool(getattr(self, "parent_ui", None) and self.parent_ui.is_busy())
+
+    def open_parent_panel(self, tab="unread"):
+        if self.pnotes_allowed():
+            self.parent_ui.open_panel(tab=tab)
+
+    def open_parent_confirm(self, note):
+        if self.pnotes_allowed():
+            self.parent_ui.open_confirm(note)
+
     def sync_desk(self):
         """桌面版看板：工作台打开了就一直放在桌面上；作业、课表、留言变了就重画"""
         want = bool(self.board.get("desk_board"))
-        sig = board_sig(self.board) + json.dumps([self.board.get(k) for k in ("date", "classes_today")]) if want else None
+        sig = board_sig(self.board) + json.dumps([self.board.get(k) for k in ("date", "classes_today")] + [self.pnotes_allowed()]) if want else None
         if self.deskb and (sig != self.desk_sig or not self.deskb.win.winfo_exists()):
             self.deskb.close()
             self.deskb = None
@@ -5039,6 +6412,7 @@ class App:
 
     def check_standby(self):
         if not self.bound:
+            self.parent_ui.hide_all()
             self.root.after(3000, self.check_standby)
             return
         try:
@@ -5053,6 +6427,10 @@ class App:
             self.check_exam()
         except Exception as e:
             log(f"考试大屏出错：{e}")
+        try:
+            self.parent_ui.sync()
+        except Exception as e:
+            log(f"家长便签界面出错：{e}")
         if self.exam:  # 考试时不显示早读页和看板，也不让系统屏保出来
             if time.time() - self.awake_at > 30:
                 self.awake_at = time.time()
@@ -5071,15 +6449,16 @@ class App:
             cfg = self.board.get("standby") or {}
             idle = self.x11.idle_seconds()
             window = self.board.get("standby_window", not self.in_class)  # 服务器按作息算好：默认只在晚自习
+            cur_sig = board_sig(self.board) + ("1" if self.pnotes_allowed() else "0")
             if os.path.exists(SHOW_FLAG):  # 双击了桌面上的"班级看板"
                 os.remove(SHOW_FLAG)
                 self.show_standby(forced=True)
             elif self.standby:
                 shown_for = time.time() - self.standby_at
-                touched = self.x11.ok and idle < max(2, shown_for - 3)  # 显示之后有人碰过屏幕
+                touched = self.x11.ok and idle < max(2, shown_for - 3) and not self.is_parent_busy()  # 正查看家长便签弹窗时不误收看板
                 if (touched and shown_for > 4) or (not window and not self.standby_forced) or self.listen_bar:
                     self.hide_standby()
-                elif board_sig(self.board) != self.standby_sig:  # 显示着的时候老师改了作业、公告、时间安排：重画
+                elif cur_sig != self.standby_sig:  # 显示着的时候老师改了作业、公告、时间安排或家长便签变化：重画
                     self.show_standby(forced=self.standby_forced)
             elif (cfg.get("enabled") and self.x11.ok and not self.cards and window and not self.morning and not self.listen_bar
                   and idle >= max(1, cfg.get("idle_minutes", 5)) * 60):
@@ -5093,13 +6472,15 @@ class App:
             self.standby.close()
         self.standby = (Standby if self.board.get("evening") else DayStandby)(self, self.board)  # 晚自习夜空版，白天浅色版
         self.standby_forced, self.standby_at = forced, time.time()
-        self.standby_sig = board_sig(self.board)
+        self.standby_sig = board_sig(self.board) + ("1" if self.pnotes_allowed() else "0")
+        self.parent_ui.sync()
         log("显示看板" + ("（手动）" if forced else ""))
 
     def hide_standby(self):
         if self.standby:
             self.standby.close()
             self.standby = None
+            self.parent_ui.sync()
 
 
 MUTEX = [None, None]  # Windows："只运行一个"的互斥锁句柄、kernel32

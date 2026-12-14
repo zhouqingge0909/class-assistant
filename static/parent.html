@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#eafaf3">
+<title>家长留言便签 · 班级助手</title>
+<style>
+  :root {
+    --text: #23324a; --muted: #6c7a8e; --line: #e3ebf0; --soft: #f3f7fa; --card: #ffffff;
+    --acc: #16a571; --acc-soft: #e7f7f0; --acc-ink: #0f7a53;
+    --warn: #d97706; --warn-soft: #fff8e6; --warn-line: #fcd34d;
+    --bad: #dc2626; --bad-soft: #fff4f2; --bad-line: #fecaca;
+    --r: 20px; --shadow: 0 4px 16px rgba(35, 50, 74, .06);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; min-height: 100vh; color: var(--text);
+    font: 15px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
+    background:
+      radial-gradient(640px 380px at -10% -5%, #d6f5e6 0, transparent 60%),
+      radial-gradient(560px 340px at 110% 0%, #dcefff 0, transparent 60%), #f3faf7;
+  }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  .hidden { display: none !important; }
+  .wrap { max-width: 480px; margin: 0 auto; padding: 14px 14px 36px; }
+
+  .top {
+    background: linear-gradient(135deg, #e5f8ef, #ebf5ff);
+    border: 1px solid #d9ece4;
+    border-radius: 22px;
+    padding: 15px 17px;
+    margin-bottom: 14px;
+  }
+  .top.locked {
+    background: linear-gradient(135deg, #fff5e3, #ffefe9);
+    border-color: #f6e0c2;
+  }
+  .top-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .top h1 { margin: 0; font-size: 18px; font-weight: 800; color: #192b42; line-height: 1.3; }
+  .top .sub { font-size: 12.5px; color: var(--muted); margin-top: 5px; }
+  .pill {
+    font-size: 12px; font-weight: 700; padding: 5px 11px; border-radius: 999px;
+    background: var(--acc); color: #fff; white-space: nowrap; flex: none;
+  }
+  .pill.warn { background: var(--warn); }
+  .pill.off { background: #94a3b8; }
+
+  .card {
+    background: var(--card);
+    border-radius: var(--r);
+    padding: 16px 16px 18px;
+    box-shadow: var(--shadow);
+    border: 1px solid #e6eef2;
+    margin-bottom: 12px;
+  }
+  .card h2 { margin: 0 0 6px; font-size: 16.5px; font-weight: 800; }
+  .muted { color: var(--muted); font-size: 13px; }
+
+  .lock-tip {
+    background: var(--warn-soft);
+    border: 1.5px solid var(--warn-line);
+    border-radius: 16px;
+    padding: 12px 14px;
+    margin-bottom: 12px;
+    color: #92400e;
+    font-size: 13.5px;
+    line-height: 1.55;
+  }
+  .lock-tip b { color: #78350f; }
+
+  .warn-banner {
+    background: var(--bad-soft);
+    border: 1.5px solid var(--bad-line);
+    border-radius: 15px;
+    padding: 10px 13px;
+    margin-bottom: 12px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: #b91c1c;
+    font-weight: 600;
+  }
+
+  .field { margin-top: 12px; }
+  .field:first-child { margin-top: 0; }
+  .field label { display: block; font-size: 13px; font-weight: 700; color: #475569; margin-bottom: 6px; }
+  .input {
+    width: 100%; padding: 12px 14px; border: 1.5px solid var(--line); border-radius: 14px;
+    background: #fff; outline: none; font-size: 15px; transition: border-color .15s, box-shadow .15s;
+  }
+  .input:focus { border-color: var(--acc); box-shadow: 0 0 0 3.5px var(--acc-soft); }
+  .code-input { font-size: 22px; font-weight: 800; letter-spacing: 8px; text-align: center; font-variant-numeric: tabular-nums; }
+  textarea.input { resize: none; min-height: 84px; line-height: 1.5; }
+  .input.warn-focus:focus { border-color: var(--warn); box-shadow: 0 0 0 3.5px #fef3c7; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 7px; }
+  .chip {
+    border: 1.5px solid var(--line); background: #fff; border-radius: 999px;
+    padding: 6px 13px; font-size: 13.5px; font-weight: 600; color: #475569;
+  }
+  .chip.on { border-color: var(--acc); background: var(--acc-soft); color: var(--acc-ink); }
+  .qchip {
+    border: 0; background: #f1f6f9; color: #334155; border-radius: 10px;
+    padding: 6px 10px; font-size: 12.5px; font-weight: 600;
+  }
+  .qchip:active { transform: scale(.97); }
+
+  .stu-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px;
+  }
+  .stu-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .stu-name { font-size: 20px; font-weight: 800; color: var(--acc-ink); }
+  .tag-ok { font-size: 11.5px; font-weight: 700; background: var(--acc-soft); color: var(--acc-ink); padding: 2px 8px; border-radius: 7px; }
+  .link-btn { border: 0; background: transparent; color: var(--muted); font-size: 13px; text-decoration: underline; padding: 4px 6px; }
+
+  .cnt-row { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; font-size: 12px; color: var(--muted); }
+  .cnt-row .over { color: var(--bad); font-weight: 700; }
+
+  .btn {
+    border: 0; width: 100%; padding: 13px 16px; border-radius: 15px;
+    font-size: 16px; font-weight: 700; color: #fff;
+    background: linear-gradient(135deg, #16a571, #27be87);
+    box-shadow: 0 7px 16px rgba(22, 165, 113, .26);
+    margin-top: 12px; transition: transform .08s, opacity .15s;
+  }
+  .btn.warn-btn {
+    background: linear-gradient(135deg, #d97706, #f59e0b);
+    box-shadow: 0 7px 16px rgba(217, 119, 6, .24);
+  }
+  .btn:active { transform: scale(.98); }
+  .btn:disabled { opacity: .5; box-shadow: none; cursor: not-allowed; }
+
+  .err { color: var(--bad); font-size: 13px; margin-top: 8px; min-height: 18px; font-weight: 600; }
+
+  .mine-item {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+    padding: 11px 0; border-top: 1px dashed #e5edf2;
+  }
+  .mine-item:first-child { border-top: 0; padding-top: 4px; }
+  .mine-txt { font-size: 14.5px; color: var(--text); word-break: break-all; }
+  .mine-meta { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .mine-right { display: flex; align-items: center; gap: 6px; flex: none; margin-top: 2px; }
+  .st { font-size: 11.5px; font-weight: 700; padding: 3px 8px; border-radius: 7px; white-space: nowrap; }
+  .st.wait { background: #fef3c7; color: #b45309; }
+  .st.ok { background: var(--acc-soft); color: var(--acc-ink); }
+  .btn-recall {
+    border: 1px solid #fecaca; background: #fff; color: var(--bad);
+    font-size: 11.5px; font-weight: 700; padding: 3px 8px; border-radius: 7px;
+  }
+
+  .empty-box { text-align: center; padding: 36px 20px; }
+  .empty-box .ico { font-size: 40px; margin-bottom: 10px; }
+  .toast {
+    position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%);
+    background: rgba(25, 39, 58, .94); color: #fff; padding: 10px 18px;
+    border-radius: 999px; font-size: 13.5px; font-weight: 600; z-index: 99;
+    max-width: 90vw; text-align: center; box-shadow: 0 8px 24px rgba(0, 0, 0, .2);
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top" id="topBar">
+    <div class="top-row">
+      <h1 id="clsTitle">家长留言便签</h1>
+      <span class="pill" id="stPill">加载中</span>
+    </div>
+    <div class="sub" id="topSub">家长留言便签 · 仅在课间、午休、晚自习显示于教室大屏</div>
+  </div>
+
+  <!-- 不可用/未开启状态 -->
+  <div class="card empty-box hidden" id="offBox">
+    <div class="ico">📪</div>
+    <h2 id="offTitle">暂未开启</h2>
+    <p class="muted" id="offDesc">班主任暂未开启本班家长留言便签，急事请直接联系班主任。</p>
+  </div>
+
+  <!-- 首次身份核对卡片（不列出全班名单，家长手打孩子姓名） -->
+  <div class="card hidden" id="verifyCard">
+    <h2>先核对孩子信息（仅需填一次）</h2>
+    <p class="muted" style="margin:0 0 12px">为保护隐私和防止选错人，请输入班主任发在家长群的 4 位口令和孩子真实姓名，核对后自动记住。</p>
+    <div class="field">
+      <label for="vCode">4 位班级口令</label>
+      <input class="input code-input" id="vCode" type="tel" inputmode="numeric" maxlength="4" placeholder="例如 3826" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="vStu">孩子姓名（请填完整真实姓名）</label>
+      <input class="input" id="vStu" maxlength="16" placeholder="请输入您孩子的姓名" autocomplete="off">
+    </div>
+    <div class="field">
+      <label>我是孩子的</label>
+      <div class="chips" id="vRoles"></div>
+    </div>
+    <div class="err" id="vErr"></div>
+    <button class="btn" id="vGo">核对并进入</button>
+  </div>
+
+  <!-- 正常留言区 -->
+  <div class="hidden" id="sendWrap">
+    <div class="lock-tip hidden" id="lockTip"></div>
+
+    <div class="card" style="padding:14px 16px;">
+      <div class="stu-bar">
+        <div class="stu-left">
+          <span class="stu-name" id="bStu"></span>
+          <span class="tag-ok">已核对 · 自动记住</span>
+        </div>
+        <button class="link-btn" id="switchBtn" type="button">换孩子</button>
+      </div>
+      <div class="chips" id="sRoles"></div>
+      <div class="field hidden" id="reCodeBox" style="margin-top:12px;padding-top:12px;border-top:1px dashed #e5edf2;">
+        <label for="reCode" style="color:#b45309">班主任更换了班级口令，发新留言前请填一次新 4 位口令</label>
+        <input class="input code-input" id="reCode" type="tel" inputmode="numeric" maxlength="4" placeholder="新 4 位口令" autocomplete="off">
+      </div>
+    </div>
+
+    <div class="warn-banner">
+      ⚠️ 留言将直接显示在教室大屏，全班可见！请只发拿东西、充饭卡、接送时间等普通通知，私事请直接联系班主任。
+    </div>
+
+    <div class="card">
+      <textarea class="input" id="msgInput" maxlength="40" placeholder="写一句简短提醒，例如：外套和药放南门门卫了，课间去拿"></textarea>
+      <div class="cnt-row">
+        <span>限 40 字 · 仅保留当天</span>
+        <span id="msgCnt">0 / 40 字</span>
+      </div>
+      <div class="chips" style="margin-top:10px" id="quickChips">
+        <button class="qchip" type="button" data-q="东西放南门门卫了，写着你名字，课间记得去拿。">📦 东西放门卫了</button>
+        <button class="qchip" type="button" data-q="饭卡已经充好钱了，记得去食堂按时吃饭。">💳 饭卡已充钱</button>
+        <button class="qchip" type="button" data-q="放学在学校门口接你，别着急慢慢收拾。">🚗 放学接送时间</button>
+      </div>
+      <div class="err" id="sErr"></div>
+      <button class="btn" id="sendBtn" type="button">发送到教室大屏</button>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+        <h2 style="margin:0;font-size:15px;">我今天发出的留言</h2>
+        <span class="muted" id="mineSub">自动刷新已读状态</span>
+      </div>
+      <div id="mineList"></div>
+    </div>
+  </div>
+</div>
+<div class="toast hidden" id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+const params = new URLSearchParams(location.search);
+const TOK = (params.get('t') || '').trim();
+const STORE_KEY = TOK ? ('cc_parent_tok_' + TOK) : '';
+let ptok = STORE_KEY ? (localStorage.getItem(STORE_KEY) || '') : '';
+let info = null;
+let role = '妈妈';
+let rolePicked = false;
+let sending = false;
+let toastTimer = null;
+
+function showToast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
+}
+
+async function api(url, body) {
+  const opt = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {};
+  const r = await fetch(url, opt);
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const err = new Error(d.error || '请求失败，请稍后重试');
+    err.data = d;
+    err.status = r.status;
+    throw err;
+  }
+  return d;
+}
+
+function renderRoles(boxId, roles) {
+  const el = $(boxId);
+  const main = ['妈妈', '爸爸', '家长', '爷爷', '奶奶', '外公', '外婆'].filter(x => roles.includes(x));
+  el.innerHTML = main.map(r => `<button type="button" class="chip ${r === role ? 'on' : ''}" data-role="${esc(r)}">${esc(r)}</button>`).join('');
+  el.querySelectorAll('[data-role]').forEach(b => {
+    b.onclick = () => {
+      role = b.dataset.role;
+      rolePicked = true;
+      renderRoles('#vRoles', roles);
+      renderRoles('#sRoles', roles);
+    };
+  });
+}
+
+function renderStatus(st) {
+  const top = $('#topBar'), pill = $('#stPill'), lockTip = $('#lockTip'), btn = $('#sendBtn'), inp = $('#msgInput');
+  if (!st || st.visible) {
+    top.classList.remove('locked');
+    pill.className = 'pill';
+    pill.textContent = '● 当前可显示';
+    lockTip.classList.add('hidden');
+    btn.classList.remove('warn-btn');
+    btn.textContent = '发送到教室大屏';
+    inp.classList.remove('warn-focus');
+  } else {
+    top.classList.add('locked');
+    pill.className = 'pill warn';
+    const act = st.reason === 'exam' ? '考完显示' : '下课显示';
+    pill.textContent = '⏳ ' + (st.reason === 'exam' ? '考试中' : '上课中') + ' · ' + act;
+    const untilTxt = st.until ? `<b>${esc(st.until)}</b> ${st.reason === 'exam' ? '考完' : '下课'}后` : '下课后';
+    lockTip.innerHTML = `🔕 <b>当前${esc(st.label || '上课中')}${st.until ? '（' + esc(st.until) + (st.reason === 'exam' ? ' 结束' : ' 下课') + '）' : ''}</b><br>您现在可以正常提交，但上课和考试期间<b>教室大屏绝不显示、不弹任何小弹窗、不出声</b>，将在 ${untilTxt}自动出现。`;
+    lockTip.classList.remove('hidden');
+    btn.classList.add('warn-btn');
+    btn.textContent = st.until ? `提交留言（${st.until} ${st.reason === 'exam' ? '考完' : '下课'}后显示）` : '提交留言（下课后显示）';
+    inp.classList.add('warn-focus');
+  }
+}
+
+function renderMine(list) {
+  const el = $('#mineList');
+  if (!list || !list.length) {
+    el.innerHTML = '<div class="muted" style="padding:10px 0;text-align:center">今天还没有发出留言</div>';
+    return;
+  }
+  el.innerHTML = list.map(n => {
+    let stHtml = '<span class="st wait">待查看</span>';
+    if (n.acked_at) {
+      stHtml = `<span class="st ok">✅ ${esc(n.acked_time || '')} 孩子已收到</span>`;
+    } else if (n.waiting_break) {
+      stHtml = `<span class="st wait">⏳ ${esc(n.wait_until || '下课')}后显示</span>`;
+    }
+    const recallHtml = `<button type="button" class="btn-recall" data-recall="${n.id}">撤回</button>`;
+    return `<div class="mine-item">
+      <div style="flex:1;min-width:0">
+        <div class="mine-txt">${esc(n.text)}</div>
+        <div class="mine-meta">${esc(n.student)} · ${esc(n.role)} · ${esc(n.time)}</div>
+      </div>
+      <div class="mine-right">${stHtml}${recallHtml}</div>
+    </div>`;
+  }).join('');
+  el.querySelectorAll('[data-recall]').forEach(b => {
+    b.onclick = async () => {
+      if (!confirm('确定撤回这条留言吗？撤回后教室大屏不再显示。')) return;
+      b.disabled = true;
+      try {
+        const res = await api('/api/parent/recall', { t: TOK, ptok, id: Number(b.dataset.recall) });
+        renderMine(res.mine || []);
+        showToast('已撤回这条留言');
+      } catch (e) {
+        b.disabled = false;
+        showToast(e.message);
+      }
+    };
+  });
+}
+
+function renderAll(d) {
+  info = d;
+  $('#clsTitle').textContent = d.class || '家长留言便签';
+  if (!d.enabled) {
+    $('#stPill').className = 'pill off';
+    $('#stPill').textContent = '未开启';
+    $('#offBox').classList.remove('hidden');
+    $('#verifyCard').classList.add('hidden');
+    $('#sendWrap').classList.add('hidden');
+    $('#offTitle').textContent = '暂未开启家长留言便签';
+    $('#offDesc').textContent = d.error || '班主任暂未开启本班家长留言便签，急事请直接联系班主任。';
+    return;
+  }
+  $('#offBox').classList.add('hidden');
+  renderStatus(d.status);
+  const roles = d.roles || ['妈妈', '爸爸', '家长'];
+  if (!rolePicked && d.bound && d.bound.role && roles.includes(d.bound.role)) role = d.bound.role;
+  renderRoles('#vRoles', roles);
+  renderRoles('#sRoles', roles);
+  if (d.bound && d.bound.student) {
+    $('#verifyCard').classList.add('hidden');
+    $('#sendWrap').classList.remove('hidden');
+    $('#bStu').textContent = d.bound.student;
+    $('#reCodeBox').classList.toggle('hidden', !d.need_code);
+    renderMine(d.mine || []);
+  } else {
+    $('#sendWrap').classList.add('hidden');
+    $('#verifyCard').classList.remove('hidden');
+  }
+}
+
+async function loadInfo(silent) {
+  if (!TOK) {
+    $('#stPill').className = 'pill off';
+    $('#stPill').textContent = '链接无效';
+    $('#offBox').classList.remove('hidden');
+    $('#offTitle').textContent = '请扫描班主任发的二维码打开';
+    $('#offDesc').textContent = '当前网址缺少班级参数，请从家长群里重新扫码进入。';
+    return;
+  }
+  try {
+    const d = await api('/api/parent/info?t=' + encodeURIComponent(TOK) + (ptok ? '&ptok=' + encodeURIComponent(ptok) : ''));
+    renderAll(d);
+  } catch (e) {
+    if (!silent) {
+      $('#stPill').className = 'pill off';
+      $('#stPill').textContent = '无法打开';
+      $('#offBox').classList.remove('hidden');
+      $('#verifyCard').classList.add('hidden');
+      $('#sendWrap').classList.add('hidden');
+      $('#offTitle').textContent = '页面暂时无法打开';
+      $('#offDesc').textContent = e.message;
+    }
+  }
+}
+
+$('#vGo').onclick = async () => {
+  const code = $('#vCode').value.trim();
+  const student = $('#vStu').value.trim();
+  $('#vErr').textContent = '';
+  if (!/^\d{4}$/.test(code)) { $('#vErr').textContent = '请输入 4 位数字班级口令'; return; }
+  if (!student) { $('#vErr').textContent = '请输入孩子真实姓名'; return; }
+  $('#vGo').disabled = true;
+  try {
+    const res = await api('/api/parent/verify', { t: TOK, code, student, role, ptok });
+    ptok = res.ptok;
+    if (STORE_KEY) localStorage.setItem(STORE_KEY, ptok);
+    $('#vCode').value = '';
+    $('#vStu').value = '';
+    showToast(`已核对「${res.student}」，下次打开自动记住`);
+    await loadInfo(false);
+  } catch (e) {
+    $('#vErr').textContent = e.message;
+  } finally {
+    $('#vGo').disabled = false;
+  }
+};
+
+$('#switchBtn').onclick = () => {
+  if (!confirm('切换到另一个孩子需要重新输入 4 位口令和姓名，确定切换吗？')) return;
+  ptok = '';
+  rolePicked = false;
+  if (STORE_KEY) localStorage.removeItem(STORE_KEY);
+  $('#reCode').value = '';
+  $('#vErr').textContent = '';
+  $('#sendWrap').classList.add('hidden');
+  $('#verifyCard').classList.remove('hidden');
+};
+
+function updateCnt() {
+  const n = $('#msgInput').value.trim().length;
+  const el = $('#msgCnt');
+  el.textContent = `${n} / 40 字`;
+  el.className = n > 40 ? 'over' : '';
+}
+$('#msgInput').addEventListener('input', updateCnt);
+$('#quickChips').querySelectorAll('[data-q]').forEach(b => {
+  b.onclick = () => {
+    $('#msgInput').value = b.dataset.q;
+    updateCnt();
+    $('#msgInput').focus();
+  };
+});
+
+$('#sendBtn').onclick = async () => {
+  if (sending || !info || !info.bound) return;
+  const text = $('#msgInput').value.trim();
+  const needCode = !$('#reCodeBox').classList.contains('hidden');
+  const code = needCode ? $('#reCode').value.trim() : '';
+  $('#sErr').textContent = '';
+  if (!text) { $('#sErr').textContent = '请填写要留给孩子的话'; return; }
+  if (text.length > 40) { $('#sErr').textContent = '最多 40 字，请精简一下'; return; }
+  if (needCode && !/^\d{4}$/.test(code)) { $('#sErr').textContent = '请输入班主任新发的 4 位班级口令'; return; }
+  sending = true;
+  $('#sendBtn').disabled = true;
+  try {
+    const res = await api('/api/parent/send', {
+      t: TOK, ptok, code, student: info.bound.student, role, text
+    });
+    if (res.ptok) {
+      ptok = res.ptok;
+      if (STORE_KEY) localStorage.setItem(STORE_KEY, ptok);
+    }
+    $('#msgInput').value = '';
+    $('#reCode').value = '';
+    $('#reCodeBox').classList.add('hidden');
+    updateCnt();
+    renderStatus(res.status);
+    renderMine(res.mine || []);
+    if (res.status && !res.status.visible) {
+      showToast(`已暂存！将于 ${res.status.until || '下课'} 后显示在大屏`);
+    } else {
+      showToast('已发送到教室大屏 ✓');
+    }
+  } catch (e) {
+    $('#sErr').textContent = e.message;
+    if (e.data && e.data.need_code) $('#reCodeBox').classList.remove('hidden');
+  } finally {
+    sending = false;
+    $('#sendBtn').disabled = false;
+  }
+};
+
+loadInfo(false);
+setInterval(() => {
+  if (!document.hidden && info && info.enabled && info.bound) loadInfo(true);
+}, 15000);
+</script>
+</body>
+</html>

@@ -6,6 +6,7 @@
 第一次运行会自动生成 config.json（含老师登录密码和教室密钥）。
 """
 import asyncio
+import base64
 import csv
 import hashlib
 import hmac
@@ -39,6 +40,13 @@ POINTS_PATH = os.path.join(DATA_DIR, "points.json")
 COLLECT_PATH = os.path.join(DATA_DIR, "collect.json")
 MORNING_PATH = os.path.join(DATA_DIR, "morning.json")
 NOTES_PATH = os.path.join(DATA_DIR, "notes.json")
+PNOTES_PATH = os.path.join(DATA_DIR, "pnotes.json")  # 家长课间留言便签（仅白天课间/午休/晚自习显示，白天上课和考试绝不显示）
+PARENT_ROLES = ("妈妈", "爸爸", "爷爷", "奶奶", "外公", "外婆", "家长")
+PNOTE_TEXT_MAX = 40
+PNOTE_DAY_STUDENT_MAX = 5   # 同一学生每天最多收 5 条家长留言
+PNOTE_DAY_CLASS_MAX = 60    # 单个班每天最多收 60 条家长留言
+PNOTE_IP_HOUR_MAX = 15      # 单个 IP 每小时最多发 15 条家长留言
+PNOTE_COOLDOWN = 30         # 同一家长连续发信冷却秒数
 ATTEND_PATH = os.path.join(DATA_DIR, "attend.json")
 QUIZ_PATH = os.path.join(DATA_DIR, "quiz.json")
 EXAM_PATH = os.path.join(DATA_DIR, "exams.json")
@@ -50,7 +58,18 @@ IMG_DIR = os.path.join(DATA_DIR, "images")
 FILE_DIR = os.path.join(DATA_DIR, "files")      # 老师发到大屏的文档（Word/PDF/PPT…），保留 7 天
 FILE_PATH = os.path.join(DATA_DIR, "files.json")
 FILE_EXTS = {"pdf", "doc", "docx", "ppt", "pptx", "pps", "ppsx", "xls", "xlsx", "wps", "dps", "et", "txt",
-             "jpg", "jpeg", "png", "mp4", "mp3", "html", "htm"}  # 只收文档、网页、图片、音视频，不收 exe 之类的程序
+             "jpg", "jpeg", "png", "gif", "webp", "bmp", "mp4", "mp3", "html", "htm"}  # 只收文档、网页、图片、音视频，不收 exe 之类的程序
+IMAGE_FILE_EXTS = {"jpg", "jpeg", "png", "gif", "webp", "bmp"}
+STUDY_SLOTS = [
+    ("morning", "早读"),
+    ("day", "白天自习"),
+    ("eve1", "晚自习1"),
+    ("eve2", "晚自习2"),
+    ("eve3", "晚自习3"),
+    ("eve", "晚自习"),
+]
+STUDY_SLOT_MAP = dict(STUDY_SLOTS)
+STUDY_SLOT_ORDER = {k: i for i, (k, _) in enumerate(STUDY_SLOTS)}
 FILE_MAX = 50 * 1024 * 1024
 FILE_KEEP_DAYS = 7
 FILE_TOTAL_MAX = 3 * 1024 ** 3  # 所有文件加起来最多 3GB，防止把硬盘塞满
@@ -418,6 +437,10 @@ collects = read_json(COLLECT_PATH, [])   # 作业收交登记 {id, class, date, 
 points = read_json(POINTS_PATH, [])     # 积分记录 {id, class, name, delta, reason, teacher, ts}
 mornings = read_json(MORNING_PATH, [])   # 早读内容 {id, class, date, subject, content, teacher, created}
 notes = read_json(NOTES_PATH, [])         # 大屏留言 {id, class, text, subject, teacher, uid, created, until（YYYY-MM-DD，空＝一直显示）}
+pnotes = read_json(PNOTES_PATH, [])       # 家长留言 {id, class, date, student, role, text, created, acked_at, ptok_id}
+if not isinstance(pnotes, list):
+    pnotes = []
+settings.setdefault("parent_box", {})    # 班级 -> {enabled, token, code, code_ver, secret}
 settings.setdefault("duty", {})          # 班级 -> {"1": [{"name", "task"}], ...}（星期几 -> 值日生）
 settings.setdefault("board_points", True)
 settings.setdefault("quotes", {"enabled": True, "builtin": True, "custom": {}})
@@ -469,8 +492,12 @@ screen_rv = {}                           # cls -> {rv, at}（一体机接收端�
 login_fails = {}                         # ip -> [失败次数, 首次失败时间]
 reg_fails = {}                           # ip -> [注册码输错次数, 首次失败时间]
 reg_counts = {}                          # ip -> [日期, 今天注册次数]
+pnotes_rev = {}                          # 班级 -> 最近一次家长留言或开关变更时间（一体机 2 秒内感知刷新）
+pnote_fails = {}                         # ip -> [口令/姓名验证失败次数, 首次失败时间]（10 分钟错 8 次锁 10 分钟）
+pnote_ip_log = {}                        # ip -> [最近一小时发家长留言时间戳]
 send_log = {}                            # 老师 uid -> 最近一小时上大屏的时间戳（公共模式限频）
 SEND_LIMIT, HEAD_LIMIT, REMINDER_LIMIT, TEXT_LIMIT = 60, 3, 30, 200  # 公共模式的限制
+REPLY_KINDS = frozenset(("call", "homework", "reminder", "praise", "prep"))  # 普通文字弹窗；课堂工具和控制指令不收文字回复
 
 
 def reg_enabled():
@@ -738,6 +765,13 @@ def msg_status(m, now):
     if (now > m["expire_at"]) if m.get("expire_at") else (now - m["deliver_at"] > CFG["expire_minutes"] * 60):
         return "expired"
     return "delivered" if m.get("delivered_at") else "pending"
+
+
+def reply_of(m):
+    """对外展示的大屏回复；时间按北京时间显示，旧消息没有回复。"""
+    r = m.get("reply")
+    return {"text": r["text"], "at": r["at"],
+            "time": datetime.fromtimestamp(r["at"], CN).strftime("%m-%d %H:%M")} if r else None
 
 
 def next_id(items):
@@ -1250,9 +1284,49 @@ def save_exams():
         save_messages()
 
 
+def slot_of(m):
+    s = str((m or {}).get("slot") or "morning").strip()
+    return s if s in STUDY_SLOT_MAP else "morning"
+
+
 def morning_of(cls, date=None):
+    """早读大屏整屏显示的条目（仅 slot == 'morning'，兼容无 slot 的旧数据）"""
     date = date or today()
-    return sorted((m for m in mornings if m["class"] == cls and m["date"] == date), key=lambda m: m.get("created", 0))
+    return sorted((m for m in mornings if m["class"] == cls and m["date"] == date and slot_of(m) == "morning"),
+                  key=lambda m: m.get("created", 0))
+
+
+def study_plan_of(cls, date=None):
+    """当天看板展示的自习安排（白天自习、晚自习1/2/3、晚自习）"""
+    date = date or today()
+    return sorted((m for m in mornings if m["class"] == cls and m["date"] == date and slot_of(m) != "morning"),
+                  key=lambda m: (STUDY_SLOT_ORDER.get(slot_of(m), 9), m.get("created", 0)))
+
+
+def morning_all_of(cls, date=None):
+    """工作台展示的某日全部早读 + 自习安排"""
+    date = date or today()
+    return sorted((m for m in mornings if m["class"] == cls and m["date"] == date),
+                  key=lambda m: (STUDY_SLOT_ORDER.get(slot_of(m), 9), m.get("created", 0)))
+
+
+def clean_public_origin(raw):
+    """清洗并校验外网穿透地址（如 Cloudflare Tunnel 域名），合法返回 'https://host[:port]' 或 ''，不合法返回 None"""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if any(ord(ch) <= 32 or ch in "<>\"'`\\" for ch in s):
+        return None
+    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", s):
+        s = ("http://" if re.match(r"^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)", s, re.I) else "https://") + s
+    u = urlparse(s)
+    if u.scheme not in ("http", "https") or not u.netloc or "@" in u.netloc or not u.hostname:
+        return None
+    if u.port is not None and not (1 <= u.port <= 65535):
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9.\-\[\]:]+", u.netloc):
+        return None
+    return f"{u.scheme}://{u.netloc}"
 
 
 def notes_of(cls):
@@ -1276,6 +1350,161 @@ def migrate_notices():
 
 def note_by(n):
     return f"{n['subject']} · {n['teacher']}" if n.get("subject") else n["teacher"]
+
+
+def gen_parent_code():
+    """生成 4 位不易猜的班级家长口令（避开连号、全相同等弱口令）"""
+    weak = {"0000", "1111", "2222", "3333", "4444", "5555", "6666", "7777", "8888", "9999",
+            "1234", "2345", "3456", "4567", "5678", "6789", "9876", "8765", "7654", "6543", "5432", "4321", "1122", "1212"}
+    for _ in range(50):
+        c = f"{1000 + secrets.randbelow(9000)}"
+        if c not in weak and len(set(c)) >= 3:
+            return c
+    return f"{1000 + secrets.randbelow(9000)}"
+
+
+def ensure_parent_box_locked(cls):
+    """获取或初始化本班家长便签配置（调用方已持有 lock）"""
+    pb = settings.setdefault("parent_box", {})
+    box = pb.get(cls)
+    changed = False
+    if not isinstance(box, dict):
+        box = {"enabled": False}
+        pb[cls] = box
+        changed = True
+    if not box.get("token"):
+        used = {v.get("token") for v in pb.values() if isinstance(v, dict)}
+        tok = secrets.token_urlsafe(9)
+        while tok in used:
+            tok = secrets.token_urlsafe(9)
+        box["token"] = tok
+        changed = True
+    if not box.get("code") or not re.fullmatch(r"\d{4}", str(box.get("code"))):
+        box["code"] = gen_parent_code()
+        changed = True
+    if not box.get("secret"):
+        box["secret"] = secrets.token_hex(16)
+        changed = True
+    if type(box.get("code_ver")) is not int:
+        box["code_ver"] = 1
+        changed = True
+    if changed:
+        write_json(SETTINGS_PATH, settings)
+    return box
+
+
+def parent_box_of(cls):
+    box = settings.get("parent_box", {}).get(cls)
+    return box if isinstance(box, dict) else None
+
+
+def find_parent_box(token):
+    """按随机二维码 token 反查 (班级名, 配置)，绝不接受明文班名防枚举"""
+    token = str(token or "").strip()
+    if not token or len(token) > 64:
+        return None, None
+    students = load_students()
+    for cls, box in list((settings.get("parent_box") or {}).items()):
+        if isinstance(box, dict) and box.get("token") and hmac.compare_digest(str(box["token"]), token):
+            if cls in students:
+                return cls, box
+            return None, None
+    return None, None
+
+
+def sign_ptok(secret, student, role, code_ver, did=None):
+    """给家长手机签发无状态绑定凭据（重启服务器不失效；换口令通过 code_ver 触发重核，did 保留本设备今日记录归属）"""
+    did = str(did or secrets.token_hex(8))[:24]
+    payload = json.dumps({"s": student, "r": role, "v": int(code_ver), "d": did}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    b = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+    sig = hmac.new(str(secret).encode("utf-8"), b.encode("ascii"), hashlib.sha256).hexdigest()[:24]
+    return f"{b}.{sig}"
+
+
+def verify_ptok(secret, ptok):
+    """校验家长凭据签名，合法返回 {'s': student, 'r': role, 'v': code_ver, 'd': did}，否则返回 None"""
+    ptok = str(ptok or "").strip()
+    if not ptok or "." not in ptok or len(ptok) > 512:
+        return None
+    b, sig = ptok.rsplit(".", 1)
+    want = hmac.new(str(secret).encode("utf-8"), b.encode("ascii"), hashlib.sha256).hexdigest()[:24]
+    if not hmac.compare_digest(sig, want):
+        return None
+    try:
+        pad = "=" * (-len(b) % 4)
+        obj = json.loads(base64.urlsafe_b64decode(b + pad).decode("utf-8"))
+        if isinstance(obj, dict) and isinstance(obj.get("s"), str) and isinstance(obj.get("r"), str) and isinstance(obj.get("d"), str):
+            return {"s": obj["s"], "r": obj["r"], "v": int(obj.get("v") or 0), "d": obj["d"][:24]}
+    except Exception:
+        return None
+    return None
+
+
+def ptok_id_of(secret, did):
+    return hmac.new(str(secret).encode("utf-8"), str(did or "").encode("utf-8"), hashlib.sha256).hexdigest()[:16] if did else ""
+
+
+def match_student_name(cls, raw_name):
+    """按本班名单核对学生姓名（忽略首尾和误敲空格，绝不向外暴露名单列表）"""
+    raw = re.sub(r"\s+", "", str(raw_name or ""))
+    if not raw or len(raw) > 20:
+        return None
+    for s in load_students().get(cls, []):
+        nm = str(s.get("name") or "").strip()
+        if nm and re.sub(r"\s+", "", nm) == raw:
+            return nm
+    return None
+
+
+def save_pnotes():
+    """持久化家长便签，并自动清理 3 天以前的旧记录（调用方已持有 lock）"""
+    cutoff = (now_cn() - timedelta(days=3)).strftime("%Y-%m-%d")
+    pnotes[:] = [x for x in pnotes if (x.get("date") or "") >= cutoff]
+    write_json(PNOTES_PATH, pnotes)
+
+
+def pnotes_today(cls, date=None):
+    """这个班今天的家长留言（按时间倒序，最新在前）"""
+    d = date or today()
+    return sorted((x for x in pnotes if x.get("class") == cls and x.get("date") == d),
+                  key=lambda x: x.get("created", 0), reverse=True)
+
+
+def parent_display_status(cls, dt=None):
+    """判断本班现在大屏能不能显示家长便签：
+    白天上课（in_class 且非 evening）和考试期间绝不显示；课间、午休、晚饭、晚自习可显示。"""
+    dt = dt or now_cn()
+    now = dt.timestamp()
+    ex = exam_now(cls, now)
+    if ex:
+        until = datetime.fromtimestamp(ex["hide_at"], CN).strftime("%H:%M")
+        subj = (ex.get("subject") or "").strip()
+        lbl = f"{subj}考试中" if subj else "考试中"
+        return {"visible": False, "reason": "exam", "until": until, "label": lbl}
+    st = period_status(dt, cls)
+    if st.get("in_class") and not st.get("evening"):
+        _, cur, _ = today_classes(cls, dt)
+        subj = ((cur or {}).get("subject") or "").strip()
+        lbl = f"第 {st['period']} 节{subj}课中" if subj else f"第 {st['period']} 节上课中"
+        return {"visible": False, "reason": "class", "until": st["end"], "label": lbl}
+    return {"visible": True, "reason": "", "until": "", "label": ""}
+
+
+def pnote_view(n, st=None):
+    """序列化单条家长留言给大屏 / 家长 / 班主任展示（绝不输出 ptok_id）"""
+    acked = n.get("acked_at") or 0
+    return {
+        "id": n["id"],
+        "student": n["student"],
+        "role": n["role"],
+        "text": n["text"],
+        "created": n["created"],
+        "time": datetime.fromtimestamp(n["created"], CN).strftime("%H:%M"),
+        "acked_at": acked,
+        "acked_time": datetime.fromtimestamp(acked, CN).strftime("%H:%M") if acked else "",
+        "waiting_break": bool(not acked and st and not st.get("visible")),
+        "wait_until": (st.get("until") or "") if (not acked and st and not st.get("visible")) else "",
+    }
 
 
 def homework_due(cls, date=None):
@@ -1367,8 +1596,14 @@ def export_sheets(cls, full, rng="week"):
     for r in hw[1:]:
         for n in (r[8].split("、") if r[8] else []):
             miss.setdefault(n, []).append(f"{r[0][5:]} {r[1]}")
+    study_rows = [["日期", "时段", "科目", "安排内容", "老师"]] + [
+        [m["date"], STUDY_SLOT_MAP.get(slot_of(m), "早读"), m.get("subject", ""), m.get("content", ""), m.get("teacher", "")]
+        for m in sorted((x for x in mornings if x.get("class") == cls and in_d(x.get("date", ""))),
+                        key=lambda x: (x.get("date", ""), STUDY_SLOT_ORDER.get(slot_of(x), 9), x.get("created", 0)))
+    ]
     sheets = [("作业记录", hw), ("未交统计", [["姓名", "未交次数", "哪几项"]]
-                                    + [[n, len(v), "；".join(v)] for n, v in sorted(miss.items(), key=lambda x: -len(x[1]))])]
+                                    + [[n, len(v), "；".join(v)] for n, v in sorted(miss.items(), key=lambda x: -len(x[1]))]),
+              ("早读与自习", study_rows)]
     if not full:
         return sheets
     names = [s["name"] for s in load_students().get(cls, [])]
@@ -1600,14 +1835,24 @@ def purge_files(cls=None):
     """删掉过期（7 天）的文件；给了 cls 就把这个班的文件全删（调用时已持有 lock）"""
     cutoff = time.time() - FILE_KEEP_DAYS * 86400
     keep = []
+    removed_ids = []
     for f in files:
         if f["at"] < cutoff or (cls and f["class"] == cls):
+            removed_ids.append(f["id"])
             try:
                 os.remove(os.path.join(FILE_DIR, f["id"]))
             except OSError:
                 pass
         else:
             keep.append(f)
+    if removed_ids and os.path.isdir(FILE_DIR):
+        prefixes = tuple(fid + "_" for fid in removed_ids)
+        for fn in list(os.listdir(FILE_DIR)):
+            if fn.startswith(prefixes):
+                try:
+                    os.remove(os.path.join(FILE_DIR, fn))
+                except OSError:
+                    pass
     if len(keep) != len(files):
         gone = {f["id"] for f in files} - {f["id"] for f in keep}
         files[:] = keep
@@ -1644,7 +1889,8 @@ def rename_class(old, new):
     al.pop(new, None)
     save_users()
     for items, path in ((messages, MSG_PATH), (homework, HOMEWORK_PATH), (collects, COLLECT_PATH), (attends, ATTEND_PATH),
-                        (points, POINTS_PATH), (quizzes, QUIZ_PATH), (mornings, MORNING_PATH), (notes, NOTES_PATH), (files, FILE_PATH)):
+                        (points, POINTS_PATH), (quizzes, QUIZ_PATH), (mornings, MORNING_PATH), (notes, NOTES_PATH),
+                        (pnotes, PNOTES_PATH), (files, FILE_PATH)):
         for x in items:
             if x.get("class") == old:
                 x["class"] = new
@@ -1657,7 +1903,7 @@ def rename_class(old, new):
             e["classes"] = [new if c == old else c for c in e["classes"]]
             e["ended"] = {(new + k[len(old):] if k.startswith(old + "|") else k): v for k, v in (e.get("ended") or {}).items()}
     write_json(EXAM_PATH, exams)
-    for key in ("notices", "duty", "cls_cfg", "timetable", "class_schedule"):
+    for key in ("notices", "duty", "cls_cfg", "timetable", "class_schedule", "parent_box"):
         if old in settings.get(key, {}):
             settings[key][new] = settings[key].pop(old)
     custom = settings.get("quotes", {}).get("custom", {})
@@ -1669,7 +1915,7 @@ def rename_class(old, new):
     for name, cl in settings.get("my_classes", {}).items():
         settings["my_classes"][name] = [new if c == old else c for c in cl]
     write_json(SETTINGS_PATH, settings)
-    for d in (last_seen, pick_history):
+    for d in (last_seen, pick_history, pnotes_rev):
         if old in d:
             d[new] = d.pop(old)
     dev_changed = False
@@ -1710,20 +1956,22 @@ def drop_class(cls):
         users["invites"].pop(code)
     save_users()
     for items, path in ((messages, MSG_PATH), (homework, HOMEWORK_PATH), (collects, COLLECT_PATH), (attends, ATTEND_PATH),
-                        (points, POINTS_PATH), (quizzes, QUIZ_PATH), (mornings, MORNING_PATH), (notes, NOTES_PATH)):
+                        (points, POINTS_PATH), (quizzes, QUIZ_PATH), (mornings, MORNING_PATH), (notes, NOTES_PATH),
+                        (pnotes, PNOTES_PATH)):
         items[:] = [x for x in items if x.get("class") != cls]
         write_json(path, items)
     for r in reminders:
         r["classes"] = [c for c in r["classes"] if c != cls]
     reminders[:] = [r for r in reminders if r["classes"]]
     write_json(REMINDER_PATH, reminders)
-    for key in ("notices", "duty", "cls_cfg", "timetable", "class_schedule"):
+    for key in ("notices", "duty", "cls_cfg", "timetable", "class_schedule", "parent_box"):
         settings.get(key, {}).pop(cls, None)
     settings.get("quotes", {}).get("custom", {}).pop(cls, None)
     settings["recent_images"] = [i for i in settings.get("recent_images", []) if i.get("class") != cls]
     write_json(SETTINGS_PATH, settings)
     last_seen.pop(cls, None)
     pick_history.pop(cls, None)
+    pnotes_rev.pop(cls, None)
     drop_macs = [m for m, b in devices["bindings"].items() if b.get("class") == cls]
     if drop_macs:
         for m in drop_macs:
@@ -2063,9 +2311,9 @@ class Handler(BaseHTTPRequestHandler):
         s = self.sess()
         admin, owner = is_admin(s), is_owner(s)
         cls_of = lambda items, key="id": next((x["class"] for x in items if x["id"] == body.get(key)), None)
-        teacher_level = {"/api/board/show", "/api/morning/add", "/api/homework/push", "/api/collect/start", "/api/collect/remind",
+        teacher_level = {"/api/board/show", "/api/homework/push", "/api/collect/start", "/api/collect/remind",
                          "/api/tools/timer", "/api/tools/pick", "/api/image/push", "/api/quiz/import", "/api/quiz/save"}
-        head_level = {"/api/screen/shot", "/api/points/add", "/api/duty/push", "/api/attend/start", "/api/settings"}
+        head_level = {"/api/screen/shot", "/api/points/add", "/api/duty/push", "/api/attend/start", "/api/settings", "/api/pnotes/config"}
         if path in teacher_level:
             return None if self.allowed(str(body.get("class") or ""), "teacher") else "teacher"
         if path in head_level:
@@ -2097,7 +2345,7 @@ class Handler(BaseHTTPRequestHandler):
             if not t_:
                 return None
             return None if all(self.allowed(c, "head") for c in t_["classes"]) or (s and t_.get("uid") == s["uid"] and all(self.allowed(c, "teacher") for c in t_["classes"])) else "own"
-        if path in ("/api/notes/add", "/api/files/prepare", "/api/homework/add"):
+        if path in ("/api/notes/add", "/api/files/prepare", "/api/homework/add", "/api/morning/add"):
             cs = body.get("classes") if isinstance(body.get("classes"), list) else ([body.get("class")] if body.get("class") else [])
             return None if cs and all(self.allowed(str(c), "teacher") for c in cs) else "teacher"
         if path == "/api/send":
@@ -2133,9 +2381,12 @@ class Handler(BaseHTTPRequestHandler):
             return None if not old or self.can_edit_exam(old) else "own"
         if path == "/api/exams/end":  # 本班老师（如监考老师）都能提前结束
             return None if self.allowed(str(body.get("class") or ""), "teacher") else "teacher"
-        if path == "/api/morning/delete":
-            c = cls_of(mornings)
-            return None if c and self.allowed(c, "teacher") else "teacher"
+        if path in ("/api/morning/delete", "/api/morning/edit"):
+            it = next((x for x in mornings if x["id"] == body.get("id")), None)
+            if not it:
+                return None
+            own = bool(s and ((it.get("uid") and it.get("uid") == s["uid"]) or (not it.get("uid") and it.get("teacher") == s["name"])))
+            return None if self.allowed(it["class"], "head") or (own and self.allowed(it["class"], "teacher")) else "own"
         if path in ("/api/homework/delete", "/api/homework/edit", "/api/quiz/delete"):
             items = homework if "homework" in path else quizzes
             it = next((x for x in items if x["id"] == body.get("id")), None)
@@ -2158,6 +2409,9 @@ class Handler(BaseHTTPRequestHandler):
             return None if c is None or self.allowed(c, "head") else "head"
         if path == "/api/attend/delete":
             c = cls_of(attends)
+            return None if c is None or self.allowed(c, "head") else "head"
+        if path == "/api/pnotes/delete":
+            c = cls_of(pnotes)
             return None if c is None or self.allowed(c, "head") else "head"
         if path == "/api/roster/save":
             target = str(body.get("old") or body.get("class") or "")
@@ -2279,6 +2533,55 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 fh.close()
             return
+        if u.path.startswith("/files-img/"):  # 一体机直接在大屏展示老师发来的图片（按班校验密钥、自动转正竖拍 EXIF 并按屏缩放为 PNG/GIF）
+            fid = os.path.basename(u.path)
+            f = next((x for x in files if x["id"] == fid), None)
+            path = os.path.join(FILE_DIR, fid)
+            if not f or not self.classroom_ok(q, f["class"]) or f.get("ext") not in IMAGE_FILE_EXTS or not os.path.isfile(path):
+                return self.send_json({"error": "not found"}, 404)
+            try:
+                fw, fh = int((q.get("w") or [1600])[0]), int((q.get("h") or [1000])[0])
+            except ValueError:
+                fw, fh = 1600, 1000
+            fw, fh = max(120, min(4000, fw)), max(120, min(3000, fh))
+            gif = (q.get("fmt") or [""])[0] == "gif"
+            fit = os.path.join(FILE_DIR, f"{fid}_{fw}x{fh}.{'gif' if gif else 'png'}")
+            out_path = path
+            if os.path.isfile(fit):
+                out_path = fit
+            else:
+                try:
+                    from PIL import Image, ImageOps
+                    img = ImageOps.exif_transpose(Image.open(path))
+                    scale = min(2.2, fw / max(1, img.width), fh / max(1, img.height))
+                    nw, nh = max(1, int(round(img.width * scale))), max(1, int(round(img.height * scale)))
+                    resamp = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
+                    if (nw, nh) != img.size:
+                        img = img.resize((nw, nh), resamp)
+                    tmp_fit = fit + f".{secrets.token_hex(4)}.tmp"
+                    if gif:
+                        img.convert("RGB").convert("P", palette=Image.ADAPTIVE, colors=256).save(tmp_fit, "GIF")
+                    else:
+                        if img.mode not in ("RGB", "RGBA"):
+                            img = img.convert("RGBA" if "A" in img.getbands() else "RGB")
+                        img.save(tmp_fit, "PNG")
+                    os.replace(tmp_fit, fit)
+                    out_path = fit
+                except ImportError:
+                    if f.get("ext") not in ("png", "gif") or os.path.getsize(path) > 8 * 1024 * 1024:
+                        return self.send_json({"error": "no_pil"}, 415)
+                except Exception as e:
+                    print("图片预览转换失败：", e)
+                    return self.send_json({"error": "bad_image"}, 415)
+            with open(out_path, "rb") as fh_out:
+                body = fh_out.read()
+            ctype = "image/gif" if (out_path.endswith(".gif") or (out_path == path and f.get("ext") == "gif")) else "image/png"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "private, max-age=86400")
+            self.end_headers()
+            return self.wfile.write(body)
         if u.path.startswith("/files/"):  # 一体机下载老师发来的文件（按班校验密钥）
             fid = os.path.basename(u.path)
             f = next((x for x in files if x["id"] == fid), None)
@@ -2412,6 +2715,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_board(q)
         if u.path in ("/join", "/join.html", "/login"):
             return self.send_file("join.html")
+        if u.path in ("/parent", "/parent.html"):
+            return self.send_file("parent.html")
+        if u.path == "/api/parent/info":
+            return self.api_parent_info(q)
         if u.path == "/app":  # 添加到手机桌面（带个人登录码）
             return self.send_file("app.html")
         if u.path == "/api/join/info":
@@ -2450,8 +2757,10 @@ class Handler(BaseHTTPRequestHandler):
         qcls = (q.get("class") or [""])[0]
         if u.path in ("/api/homework", "/api/quiz", "/api/morning", "/api/notes", "/api/files", "/api/exams", "/api/listen") and not self.allowed(qcls, "teacher"):
             return self.deny()
-        if u.path in ("/api/settings", "/api/points", "/api/attend", "/api/screen/shot", "/api/screen/shot.img") and not self.allowed(qcls, "head"):
+        if u.path in ("/api/settings", "/api/points", "/api/attend", "/api/screen/shot", "/api/screen/shot.img", "/api/pnotes") and not self.allowed(qcls, "head"):
             return self.deny("head")
+        if u.path == "/api/pnotes":
+            return self.api_pnotes_admin(qcls)
         if u.path == "/api/screen/shot":  # 看大屏：截图到了没有
             sh = shots.get(qcls) or {}
             fresh = time.time() - sh.get("at", 0) < 120
@@ -2671,10 +2980,21 @@ class Handler(BaseHTTPRequestHandler):
                 })
             return self.send_json({"items": items, "audio_enabled": True, "audio_max_mb": EXAM_AUDIO_MAX // 1024 // 1024})
         if u.path == "/api/morning":
+            s = self.sess()
+            head = self.allowed(qcls, "head")
             d1 = today()
             d2 = next_school_day(qcls, d1)
+            d3 = next_school_day(qcls, d2)
+            extra_dates = {m["date"] for m in mornings if m["class"] == qcls and m.get("date", "") >= d1}
+            all_dates = sorted({d1, d2, d3} | extra_dates)
+            def _mr_view(m):
+                sl = slot_of(m)
+                own = bool(s and ((m.get("uid") and m.get("uid") == s["uid"]) or (not m.get("uid") and m.get("teacher") == s["name"])))
+                return {**m, "slot": sl, "slot_label": STUDY_SLOT_MAP[sl], "can_edit": bool(head or own)}
             start, end = morning_window(qcls)
-            return self.send_json({"days": [{"date": d, "items": morning_of(qcls, d)} for d in (d1, d2)],
+            return self.send_json({"today": d1, "quick_dates": [d1, d2, d3],
+                                   "slots": [{"id": k, "label": v} for k, v in STUDY_SLOTS],
+                                   "days": [{"date": d, "items": [_mr_view(m) for m in morning_all_of(qcls, d)]} for d in all_dates],
                                    "start": start, "end": end, "custom": bool((ccfg(qcls).get("morning") or {}).get("start"))})
         if u.path == "/api/homework":
             cls = (q.get("class") or [""])[0]
@@ -2750,7 +3070,8 @@ class Handler(BaseHTTPRequestHandler):
             uid, head = self.sess()["uid"], self.allowed(qcls, "head")
             with lock:
                 purge_files()
-                items = [{"id": f["id"], "name": f["name"], "size": f["size"], "by": f["by"],
+                items = [{"id": f["id"], "name": f["name"], "ext": f.get("ext", ""), "direct": bool(f.get("direct")),
+                          "size": f["size"], "by": f["by"],
                           "time": datetime.fromtimestamp(f["at"], CN).strftime("%m-%d %H:%M"),
                           "can_delete": head or f.get("uid") == uid} for f in files if f["class"] == qcls][::-1]
             return self.send_json({"items": items, "max_mb": FILE_MAX // 1024 // 1024, "keep_days": FILE_KEEP_DAYS,
@@ -2801,6 +3122,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_join(body)
         if u.path == "/api/login/link":
             return self.api_login_link(body)
+        if u.path == "/api/parent/verify":
+            return self.api_parent_verify(body)
+        if u.path == "/api/parent/send":
+            return self.api_parent_send(body)
+        if u.path == "/api/parent/recall":
+            return self.api_parent_recall(body)
+        if u.path == "/api/pnotes/ack":
+            return self.api_pnotes_ack(q, body, True)
+        if u.path == "/api/pnotes/unack":
+            return self.api_pnotes_ack(q, body, False)
+        if u.path == "/api/reply":  # 大屏文字回复：只使用 X-Key，按消息的真实班级鉴权
+            return self.api_reply(body)
         if u.path == "/api/ack":  # 一体机只传消息 id：按这条消息所在的班校验密钥
             mid = body.get("id")
             with lock:
@@ -2882,11 +3215,12 @@ class Handler(BaseHTTPRequestHandler):
             "/api/board/show": self.api_board_show, "/api/register/code": self.api_register_code,
             "/api/classroom/uninstall": self.api_classroom_uninstall,
             "/api/classroom/uninstall/cancel": self.api_classroom_uninstall_cancel,
-            "/api/morning/add": self.api_morning_add, "/api/morning/delete": self.api_morning_delete,
+            "/api/morning/add": self.api_morning_add, "/api/morning/edit": self.api_morning_edit, "/api/morning/delete": self.api_morning_delete,
             "/api/exams/save": self.api_exam_save, "/api/exams/delete": self.api_exam_delete, "/api/exams/end": self.api_exam_end,
             "/api/exams/audio/cmd": self.api_exam_audio_cmd,
             "/api/listen/save": self.api_listen_save, "/api/listen/delete": self.api_listen_delete, "/api/listen/cmd": self.api_listen_cmd,
             "/api/notes/add": self.api_note_add, "/api/notes/edit": self.api_note_edit, "/api/notes/delete": self.api_note_delete,
+            "/api/pnotes/config": self.api_pnotes_config, "/api/pnotes/delete": self.api_pnotes_delete,
             "/api/files/prepare": self.api_file_prepare, "/api/files/delete": self.api_file_delete,
             "/api/admin/password": self.api_admin_password, "/api/admins/set": self.api_admins_set,
             "/api/device/toggle": self.api_device_toggle, "/api/device/unbind": self.api_device_unbind,
@@ -3147,22 +3481,73 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"ok": True})
 
     def api_morning_add(self, body, sender):
-        cls = str(body.get("class") or "")
+        raw_cs = body.get("classes") if isinstance(body.get("classes"), list) else [body.get("class")]
+        students = load_students()
+        classes = list(dict.fromkeys(str(c).strip() for c in raw_cs if str(c or "").strip() in students))
+        if not classes:
+            return self.send_json({"error": "请选择班级"}, 400)
+        err = self.multi_class_denied(classes)
+        if err:
+            return self.send_json({"error": err}, 403)
+        slot = str(body.get("slot") or "morning").strip()
+        if slot not in STUDY_SLOT_MAP:
+            return self.send_json({"error": "请选择有效的早读或自习时段"}, 400)
         subject = str(body.get("subject") or "").strip()[:10]
         content = str(body.get("content") or "").strip()[:200]
-        date = str(body.get("date") or "")
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) or date < today():
-            return self.send_json({"error": "日期不对"}, 400)
+        date = str(body.get("date") or "").strip()
+        max_date = (now_cn() + timedelta(days=60)).strftime("%Y-%m-%d")
+        valid_date = False
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+            try:
+                datetime.strptime(date, "%Y-%m-%d")
+                valid_date = today() <= date <= max_date
+            except ValueError:
+                valid_date = False
+        if not valid_date:
+            return self.send_json({"error": "请选择今天起 60 天内的有效日期"}, 400)
         if not subject or not content:
-            return self.send_json({"error": "请选科目、填写早读内容"}, 400)
+            return self.send_json({"error": f"请选科目、填写{STUDY_SLOT_MAP[slot]}内容"}, 400)
+        now, uid = time.time(), (self.sess() or {}).get("uid", "")
+        added = []
         with lock:
-            item = {"id": next_id(mornings), "class": cls, "date": date, "subject": subject, "content": content,
-                    "teacher": sender, "created": time.time()}
-            mornings.append(item)
+            nid = next_id(mornings)
+            for cls in classes:
+                item = {"id": nid, "class": cls, "date": date, "slot": slot, "subject": subject, "content": content,
+                        "teacher": sender, "uid": uid, "created": now}
+                mornings.append(item)
+                added.append(item)
+                nid += 1
             cutoff = (now_cn() - timedelta(days=60)).strftime("%Y-%m-%d")
             mornings[:] = [m for m in mornings if m["date"] >= cutoff]
             write_json(MORNING_PATH, mornings)
-        self.send_json({"ok": True, "item": item})
+        self.send_json({"ok": True, "item": added[0], "items": added, "count": len(added)})
+
+    def api_morning_edit(self, body, sender):
+        slot = str(body.get("slot") or "morning").strip()
+        if slot not in STUDY_SLOT_MAP:
+            return self.send_json({"error": "请选择有效的早读或自习时段"}, 400)
+        subject = str(body.get("subject") or "").strip()[:10]
+        content = str(body.get("content") or "").strip()[:200]
+        date = str(body.get("date") or "").strip()
+        max_date = (now_cn() + timedelta(days=60)).strftime("%Y-%m-%d")
+        valid_date = False
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+            try:
+                datetime.strptime(date, "%Y-%m-%d")
+                valid_date = today() <= date <= max_date
+            except ValueError:
+                valid_date = False
+        if not valid_date:
+            return self.send_json({"error": "请选择今天起 60 天内的有效日期"}, 400)
+        if not subject or not content:
+            return self.send_json({"error": f"请选科目、填写{STUDY_SLOT_MAP[slot]}内容"}, 400)
+        with lock:
+            it = next((x for x in mornings if x["id"] == body.get("id")), None)
+            if not it:
+                return self.send_json({"error": "这条安排已经不在了"}, 404)
+            it.update({"date": date, "slot": slot, "subject": subject, "content": content})
+            write_json(MORNING_PATH, mornings)
+        self.send_json({"ok": True, "item": it})
 
     def api_note_add(self, body, sender):
         raw_cs = body.get("classes") if isinstance(body.get("classes"), list) else [body.get("class")]
@@ -3222,6 +3607,303 @@ class Handler(BaseHTTPRequestHandler):
             notes[:] = [n for n in notes if n["id"] != body.get("id")]
             write_json(NOTES_PATH, notes)
         self.send_json({"ok": True})
+
+    # ---------- 家长课间留言便签 ----------
+    def parent_base_url(self):
+        if not PUBLIC:
+            custom = clean_public_origin(settings.get("parent_public_url") or "")
+            if custom:
+                return custom
+        host = self.host()
+        xf_proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        cf_vis = (self.headers.get("CF-Visitor") or "").lower()
+        is_https = (xf_proto == "https" or '"https"' in cf_vis) and (
+            self.client_address[0] in ("127.0.0.1", "::1") or not PUBLIC
+        )
+        proto = "https" if is_https else "http"
+        return f"{proto}://{host}"
+
+    def _pnote_fail_locked(self, ip, now):
+        f = pnote_fails.get(ip)
+        return bool(f and f[0] >= 8 and now - f[1] < 600)
+
+    def _pnote_record_fail(self, ip, now):
+        f = pnote_fails.get(ip)
+        if not f or now - f[1] >= 600:
+            pnote_fails[ip] = [1, now]
+        else:
+            f[0] += 1
+
+    def api_parent_info(self, q):
+        tok = (q.get("t") or [""])[0]
+        ptok = (q.get("ptok") or [""])[0]
+        with lock:
+            cls, box = find_parent_box(tok)
+            if not cls or not box:
+                return self.send_json({"error": "链接无效或班级不存在"}, 404)
+            enabled = bool(box.get("enabled"))
+            if not enabled:
+                return self.send_json({"class": cls, "enabled": False, "error": "班主任暂未开启本班家长留言便签"})
+            st = parent_display_status(cls)
+            info = verify_ptok(box.get("secret"), ptok) if ptok else None
+            bound = None
+            need_code = True
+            mine = []
+            if info:
+                pid = ptok_id_of(box.get("secret"), info["d"])
+                mine = [pnote_view(n, st) for n in pnotes_today(cls) if n.get("ptok_id") == pid]
+                nm = match_student_name(cls, info["s"])
+                if nm:
+                    bound = {"student": nm, "role": info["r"] if info["r"] in PARENT_ROLES else "妈妈"}
+                    need_code = (info["v"] != int(box.get("code_ver") or 1))
+        self.send_json({
+            "class": cls, "enabled": True, "status": st,
+            "roles": list(PARENT_ROLES), "max_len": PNOTE_TEXT_MAX,
+            "bound": bound, "need_code": need_code, "mine": mine,
+        })
+
+    def api_parent_verify(self, body):
+        if not isinstance(body, dict):
+            return self.send_json({"error": "参数格式不对"}, 400)
+        tok = str(body.get("t") or "").strip()
+        code = str(body.get("code") or "").strip()
+        raw_stu = str(body.get("student") or "").strip()
+        role = str(body.get("role") or "妈妈").strip()
+        if role not in PARENT_ROLES:
+            role = "妈妈"
+        old_ptok = str(body.get("ptok") or "").strip()
+        ip = self.client_ip()
+        now = time.time()
+        with lock:
+            if self._pnote_fail_locked(ip, now):
+                return self.send_json({"error": "验证错误次数过多，请 10 分钟后再试"}, 429)
+            cls, box = find_parent_box(tok)
+            if not cls or not box or not box.get("enabled"):
+                return self.send_json({"error": "本班暂未开启家长留言便签"}, 404)
+            if not re.fullmatch(r"\d{4}", code) or not hmac.compare_digest(code, str(box.get("code") or "")):
+                self._pnote_record_fail(ip, now)
+                return self.send_json({"error": "4 位班级口令不对，请看家长群里班主任发的口令"}, 403)
+            roster = load_students().get(cls, [])
+            if not roster:
+                return self.send_json({"error": "本班还没有录入学生名单，请联系班主任先在工作台导入名单"}, 400)
+            nm = match_student_name(cls, raw_stu)
+            if not nm:
+                self._pnote_record_fail(ip, now)
+                return self.send_json({"error": f"本班名单里没找到「{raw_stu[:12]}」，请检查有没有错别字"}, 400)
+            pnote_fails.pop(ip, None)
+            old_info = verify_ptok(box.get("secret"), old_ptok) if old_ptok else None
+            did = old_info["d"] if (old_info and old_info["s"] == nm) else None
+            new_ptok = sign_ptok(box["secret"], nm, role, box.get("code_ver") or 1, did=did)
+            pid = ptok_id_of(box["secret"], verify_ptok(box["secret"], new_ptok)["d"])
+            st = parent_display_status(cls)
+            mine = [pnote_view(n, st) for n in pnotes_today(cls) if n.get("ptok_id") == pid]
+        self.send_json({"ok": True, "ptok": new_ptok, "student": nm, "role": role, "status": st, "mine": mine})
+
+    def api_parent_send(self, body):
+        if not isinstance(body, dict):
+            return self.send_json({"error": "参数格式不对"}, 400)
+        tok = str(body.get("t") or "").strip()
+        ptok = str(body.get("ptok") or "").strip()
+        code = str(body.get("code") or "").strip()
+        raw_stu = str(body.get("student") or "").strip()
+        role = str(body.get("role") or "妈妈").strip()
+        if role not in PARENT_ROLES:
+            role = "妈妈"
+        text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(body.get("text") or ""))
+        text = re.sub(r"\s+", " ", text).strip()
+        if not text:
+            return self.send_json({"error": "请填写要留给孩子的话"}, 400)
+        if len(text) > PNOTE_TEXT_MAX:
+            return self.send_json({"error": f"留言最多 {PNOTE_TEXT_MAX} 字，请简短说明事项"}, 400)
+        ip = self.client_ip()
+        now = time.time()
+        with lock:
+            cls, box = find_parent_box(tok)
+            if not cls or not box or not box.get("enabled"):
+                return self.send_json({"error": "本班暂未开启家长留言便签"}, 404)
+            info = verify_ptok(box.get("secret"), ptok) if ptok else None
+            cver = int(box.get("code_ver") or 1)
+            use_bound = False
+            if info and info["v"] == cver:
+                nm_bound = match_student_name(cls, info["s"])
+                want_raw = re.sub(r"\s+", "", raw_stu)
+                if nm_bound and (not want_raw or re.sub(r"\s+", "", nm_bound) == want_raw):
+                    nm = nm_bound
+                    did = info["d"]
+                    use_bound = True
+            if not use_bound:
+                if self._pnote_fail_locked(ip, now):
+                    return self.send_json({"error": "验证错误次数过多，请 10 分钟后再试"}, 429)
+                if not re.fullmatch(r"\d{4}", code) or not hmac.compare_digest(code, str(box.get("code") or "")):
+                    self._pnote_record_fail(ip, now)
+                    return self.send_json({"error": "班级口令已更换或填写不对，请重新核对 4 位口令", "need_code": True}, 403)
+                target_name = raw_stu or (info["s"] if info else "")
+                nm = match_student_name(cls, target_name)
+                if not nm:
+                    self._pnote_record_fail(ip, now)
+                    return self.send_json({"error": f"本班名单里没找到「{target_name[:12]}」，请检查有没有错别字"}, 400)
+                pnote_fails.pop(ip, None)
+                did = info["d"] if (info and info["s"] == nm) else None
+            new_ptok = sign_ptok(box["secret"], nm, role, cver, did=did)
+            real_did = verify_ptok(box["secret"], new_ptok)["d"]
+            pid = ptok_id_of(box["secret"], real_did)
+            # 防刷限流：单 IP 每小时、单班今日、单学生今日、同设备 30 秒冷却
+            iplog = pnote_ip_log[ip] = [t for t in pnote_ip_log.get(ip, []) if now - t < 3600]
+            if len(iplog) >= PNOTE_IP_HOUR_MAX:
+                return self.send_json({"error": "发送太频繁，请稍后再试"}, 429)
+            todays = pnotes_today(cls)
+            if len(todays) >= PNOTE_DAY_CLASS_MAX:
+                return self.send_json({"error": "本班今天的家长留言已达上限，急事请直接联系班主任"}, 429)
+            stu_today = [x for x in todays if x["student"] == nm]
+            if len(stu_today) >= PNOTE_DAY_STUDENT_MAX:
+                return self.send_json({"error": f"今天给「{nm}」的留言已达 {PNOTE_DAY_STUDENT_MAX} 条上限，急事请直接联系班主任"}, 429)
+            last_mine = next((x["created"] for x in todays if x.get("ptok_id") == pid), 0)
+            if last_mine and now - last_mine < PNOTE_COOLDOWN:
+                wait = int(PNOTE_COOLDOWN - (now - last_mine) + 0.999)
+                return self.send_json({"error": f"刚发过一条，请 {wait} 秒后再发"}, 429)
+            item = {
+                "id": next_id(pnotes), "class": cls, "date": today(),
+                "student": nm, "role": role, "text": text,
+                "created": now, "acked_at": 0, "ptok_id": pid,
+            }
+            pnotes.append(item)
+            save_pnotes()
+            iplog.append(now)
+            pnotes_rev[cls] = now
+            st = parent_display_status(cls)
+            mine = [pnote_view(n, st) for n in pnotes_today(cls) if n.get("ptok_id") == pid]
+            view = pnote_view(item, st)
+        self.send_json({"ok": True, "ptok": new_ptok, "item": view, "status": st, "mine": mine})
+
+    def api_parent_recall(self, body):
+        if not isinstance(body, dict) or type(body.get("id")) is not int:
+            return self.send_json({"error": "参数不对"}, 400)
+        tok = str(body.get("t") or "").strip()
+        ptok = str(body.get("ptok") or "").strip()
+        nid = body["id"]
+        with lock:
+            cls, box = find_parent_box(tok)
+            if not cls or not box:
+                return self.send_json({"error": "链接无效"}, 404)
+            info = verify_ptok(box.get("secret"), ptok) if ptok else None
+            if not info:
+                return self.send_json({"error": "身份凭据无效，无法撤回"}, 403)
+            pid = ptok_id_of(box.get("secret"), info["d"])
+            target = next((x for x in pnotes if x["id"] == nid and x["class"] == cls and x.get("date") == today()), None)
+            if not target:
+                return self.send_json({"error": "这条留言已经不在了"}, 404)
+            if target.get("ptok_id") != pid:
+                return self.send_json({"error": "只能撤回自己发出的留言"}, 403)
+            pnotes[:] = [x for x in pnotes if x["id"] != nid]
+            save_pnotes()
+            pnotes_rev[cls] = time.time()
+            st = parent_display_status(cls)
+            mine = [pnote_view(n, st) for n in pnotes_today(cls) if n.get("ptok_id") == pid]
+        self.send_json({"ok": True, "mine": mine})
+
+    def api_pnotes_admin(self, cls):
+        with lock:
+            box = ensure_parent_box_locked(cls)
+            st = parent_display_status(cls)
+            items = [pnote_view(n, st) for n in pnotes_today(cls)]
+            enabled = bool(box.get("enabled"))
+            token = box["token"]
+            code = box["code"]
+            pub_url = "" if PUBLIC else (clean_public_origin(settings.get("parent_public_url") or "") or "")
+        url = f"{self.parent_base_url()}/parent?t={token}"
+        self.send_json({
+            "class": cls, "enabled": enabled, "url": url, "token": token, "code": code,
+            "public_url": pub_url, "can_set_public_url": not PUBLIC,
+            "status": st, "roster_count": len(load_students().get(cls, [])), "items": items,
+        })
+
+    def api_pnotes_config(self, body, sender):
+        cls = str(body.get("class") or "")
+        if not cls or cls not in load_students():
+            return self.send_json({"error": "没有这个班"}, 404)
+        if "public_url" in body and PUBLIC:
+            return self.deny("public_forbid")
+        new_pub_url = None
+        if "public_url" in body:
+            cleaned = clean_public_origin(body.get("public_url"))
+            if cleaned is None:
+                return self.send_json({"error": "外网地址格式不对，请填写如 https://你的域名（留空则使用当前访问地址）"}, 400)
+            new_pub_url = cleaned
+        with lock:
+            box = ensure_parent_box_locked(cls)
+            if "enabled" in body:
+                if not isinstance(body["enabled"], bool):
+                    return self.send_json({"error": "开关参数必须是 true 或 false"}, 400)
+                box["enabled"] = body["enabled"]
+            if new_pub_url is not None:
+                if new_pub_url:
+                    settings["parent_public_url"] = new_pub_url
+                else:
+                    settings.pop("parent_public_url", None)
+            if body.get("rotate_code"):
+                old_code = box.get("code")
+                nc = gen_parent_code()
+                while nc == old_code:
+                    nc = gen_parent_code()
+                box["code"] = nc
+                box["code_ver"] = int(box.get("code_ver") or 1) + 1
+            if body.get("rotate_token"):
+                used = {v.get("token") for v in settings.get("parent_box", {}).values() if isinstance(v, dict)}
+                nt = secrets.token_urlsafe(9)
+                while nt in used:
+                    nt = secrets.token_urlsafe(9)
+                box["token"] = nt
+                box["secret"] = secrets.token_hex(16)
+                box["code"] = gen_parent_code()
+                box["code_ver"] = int(box.get("code_ver") or 1) + 1
+            write_json(SETTINGS_PATH, settings)
+            pnotes_rev[cls] = time.time()
+            st = parent_display_status(cls)
+            items = [pnote_view(n, st) for n in pnotes_today(cls)]
+            enabled, token, code = bool(box.get("enabled")), box["token"], box["code"]
+            pub_url = "" if PUBLIC else (clean_public_origin(settings.get("parent_public_url") or "") or "")
+        url = f"{self.parent_base_url()}/parent?t={token}"
+        self.send_json({
+            "ok": True, "class": cls, "enabled": enabled, "url": url, "token": token, "code": code,
+            "public_url": pub_url, "can_set_public_url": not PUBLIC,
+            "status": st, "roster_count": len(load_students().get(cls, [])), "items": items,
+        })
+
+    def api_pnotes_delete(self, body, sender):
+        nid = body.get("id")
+        if type(nid) is not int:
+            return self.send_json({"error": "编号不正确"}, 400)
+        with lock:
+            target = next((x for x in pnotes if x["id"] == nid), None)
+            if target:
+                cls = target["class"]
+                pnotes[:] = [x for x in pnotes if x["id"] != nid]
+                save_pnotes()
+                pnotes_rev[cls] = time.time()
+        self.send_json({"ok": True})
+
+    def api_pnotes_ack(self, q, body, ack=True):
+        if not isinstance(body, dict) or type(body.get("id")) is not int or body["id"] <= 0:
+            return self.send_json({"error": "留言编号不正确"}, 400)
+        nid = body["id"]
+        now = time.time()
+        with lock:
+            target = next((x for x in pnotes if x["id"] == nid), None)
+            if not target or not self.classroom_ok(q, target["class"]):
+                return self.send_json({"error": "留言不存在或大屏密钥错误"}, 403)
+            if target.get("date") != today():
+                return self.send_json({"error": "这条留言不是今天的"}, 409)
+            if ack:
+                target["acked_at"] = target.get("acked_at") or now
+            else:
+                target["acked_at"] = 0
+            save_pnotes()
+            pnotes_rev[target["class"]] = now
+            acked = target["acked_at"]
+        self.send_json({
+            "ok": True, "id": nid, "acked_at": acked,
+            "acked_time": datetime.fromtimestamp(acked, CN).strftime("%H:%M") if acked else "",
+        })
 
     def api_morning_delete(self, body, sender):
         with lock:
@@ -4196,7 +4878,9 @@ class Handler(BaseHTTPRequestHandler):
             for k in [k for k, v in file_batches.items() if v["exp"] < now]:
                 file_batches.pop(k, None)
             bid = secrets.token_hex(12)
-            file_batches[bid] = {"uid": self.sess()["uid"], "classes": ok_cls, "skipped": skipped, "name": name, "exp": now + 300}
+            direct_flag = bool(body.get("direct", True)) and (ext in IMAGE_FILE_EXTS)
+            file_batches[bid] = {"uid": self.sess()["uid"], "classes": ok_cls, "skipped": skipped,
+                                 "name": name, "direct": direct_flag, "exp": now + 300}
         self.send_json({"ok": True, "batch": bid, "count": len(ok_cls), "skipped": skipped})
 
     def api_file_upload(self, q):
@@ -4217,9 +4901,11 @@ class Handler(BaseHTTPRequestHandler):
                 return fail("群发任务已过期，请重新选择文件上传", 400)
             classes = list(dict.fromkeys(resolve_class(c) for c in b["classes"] if resolve_class(c) in students))
             pre_skipped = list(b.get("skipped") or [])
+            batch_direct = b.get("direct")
         else:
             raw_cs = q.get("class") or []
             classes = list(dict.fromkeys(resolve_class(c) for c in raw_cs if c and resolve_class(c) in students))
+            batch_direct = None
         if not classes or not all(self.allowed(c, "teacher") for c in classes):
             return fail("你不是这个班的老师", 403)
         err = self.multi_class_denied(classes)
@@ -4292,21 +4978,32 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
             return fail("上传中断了，请重试")
+        raw_direct = (q.get("direct") or [""])[0].strip().lower()
+        if raw_direct in ("0", "false"):
+            direct = False
+        elif raw_direct in ("1", "true"):
+            direct = ext in IMAGE_FILE_EXTS
+        elif batch_direct is not None:
+            direct = bool(batch_direct) and (ext in IMAGE_FILE_EXTS)
+        else:
+            direct = ext in IMAGE_FILE_EXTS
         now = time.time()
         with lock:
             for c, fid, bid_tag in entries:
                 rec = {"id": fid, "class": c, "name": name, "ext": ext, "size": length,
-                       "by": s["name"], "uid": s["uid"], "at": now}
+                       "direct": direct, "by": s["name"], "uid": s["uid"], "at": now}
                 if bid_tag:
                     rec["blob"] = bid_tag
                 files.append(rec)
             write_json(FILE_PATH, files)
         size = f"{length / 1024 / 1024:.1f}MB" if length >= 1024 * 1024 else f"{max(1, length // 1024)}KB"
-        ids, _ = self.create_msg([c for c, _, _ in entries], f"发来文件：{name}", s["name"], kind="file",
-                                 data_by_class={c: {"file": fid, "name": name, "size": size} for c, fid, _ in entries})
+        msg_txt = f"发来图片：{name}" if direct else f"发来文件：{name}"
+        ids, _ = self.create_msg([c for c, _, _ in entries], msg_txt, s["name"], kind="file",
+                                 data_by_class={c: {"file": fid, "name": name, "size": size, "ext": ext, "direct_image": direct}
+                                                for c, fid, _ in entries})
         fids = [fid for _, fid, _ in entries]
         self.send_json({"ok": True, "id": fids[0], "ids": fids, "msg_id": ids[0], "msg_ids": ids,
-                        "count": len(entries), "skipped": skipped})
+                        "direct": direct, "count": len(entries), "skipped": skipped})
 
     def api_file_delete(self, body, sender):
         fid = str(body.get("id") or "")
@@ -4804,6 +5501,7 @@ class Handler(BaseHTTPRequestHandler):
                 say = m["voice"] and (popup or m.get("loud"))  # loud：老师上课时在工作台特意打开了"播报"，角落小提示也读出来
                 out.append({"id": m["id"], "text": m["text"], "sender": m["sender"],
                             "kind": m.get("kind", "call"), "data": m.get("data"),
+                            "reply_allowed": m.get("kind", "call") in REPLY_KINDS,
                             "time": datetime.fromtimestamp(m["created"], CN).strftime("%H:%M"),
                             "popup": popup, "voice": bool(say),
                             "audio": "/audio/" + m["audio"] if m.get("audio") else None,
@@ -4812,7 +5510,11 @@ class Handler(BaseHTTPRequestHandler):
                 save_messages()
         req = shot_req.get(cls, 0)
         shot = now - req < 20 and req > (shots.get(cls) or {}).get("at", 0)  # 有老师要看大屏，还没传上来
-        self.send_json({"messages": out, "in_class": st["in_class"], "server_time": now, "exam_rev": exam_rev[0], "shot": shot})
+        self.send_json({"messages": out, "in_class": st["in_class"],
+                        "day_in_class": bool(st.get("in_class") and not st.get("evening")),
+                        "in_exam": bool(in_exam),
+                        "pnotes_rev": pnotes_rev.get(cls, 0),
+                        "server_time": now, "exam_rev": exam_rev[0], "shot": shot})
 
     def api_board(self, q):
         """一体机待机页的数据"""
@@ -4835,11 +5537,18 @@ class Handler(BaseHTTPRequestHandler):
         in_eve, session = evening_info(dt, cls)
         mode = (cc["standby"] or {}).get("mode", "evening")
         window = in_eve if mode == "evening" else (not st["in_class"] and not in_eve) if mode == "breaks" else (in_eve or not st["in_class"])
+        with lock:
+            pbox = parent_box_of(cls)
+            pen = bool(pbox and pbox.get("enabled"))
+            pst = parent_display_status(cls, dt)
+            pvis = bool(pen and pst["visible"])
+            pitems = [pnote_view(n, pst) for n in pnotes_today(cls)] if pvis else []
         self.send_json({"class": cls, "date": dt.strftime("%m月%d日"), "weekday": "一二三四五六日"[dt.weekday()],
                         "period": st, "next_period": nxt, "homework": items,
                         "total_minutes": sum(h["minutes"] for h in items), "countdowns": days,
                         "notice": settings.get("notices", {}).get(cls, ""), "server_time": time.time(),
                         "notes": [{"by": note_by(n), "text": n["text"]} for n in notes_of(cls)],  # 各科老师的大屏留言
+                        "pnotes_enabled": pen, "pnotes_visible": pvis, "pnotes": pitems,  # 家长留言便签（白天上课和考试期间强制为空）
                         "standby": {**{"mode": "evening"}, **(cc["standby"] or {})}, "screen_font": cc["screen_font"] if q.get("fv") else "system",  # 旧版接收端认不出中文字体名会反复重启，只给新版发字体
                         "standby_window": window, "evening": in_eve, "session": session, "eve_plan": cc["eve_plan"], "tools_tab": cc["tools_tab"], "desk_board": cc["desk_board"],
                         "classes_today": [c for c in today_classes(cls, dt)[0] if not c["evening"]],  # 白天看板只显示白天的课，晚自习的课在夜空看板上
@@ -4847,6 +5556,9 @@ class Handler(BaseHTTPRequestHandler):
                         "duty": duty_today(cls, dt), "quote": pick_quote(cls),
                         "morning": {"start": morning_window(cls)[0], "end": morning_window(cls)[1], "date": dt.strftime("%Y-%m-%d"),
                                     "items": [{"subject": m["subject"], "content": m["content"]} for m in morning_of(cls)]},
+                        "study_plan": [{"id": m["id"], "slot": slot_of(m), "slot_label": STUDY_SLOT_MAP[slot_of(m)],
+                                        "subject": m["subject"], "content": m["content"], "teacher": m.get("teacher", "")}
+                                       for m in study_plan_of(cls)],
                         "exams": [{**x, "voice": exam_voice()} for x in exam_sessions(cls) if x["hide_at"] > time.time()],
                         "listen_tasks": listen_tasks_for_board(cls),
                         "exam_audio_prefetch": exam_audio_prefetch_for(cls),
@@ -4882,6 +5594,43 @@ class Handler(BaseHTTPRequestHandler):
                     resp = {"ok": True, "status": "acked", "cancelled": False}
         self.send_json(resp)
 
+    def api_reply(self, body):
+        if not isinstance(body, dict) or type(body.get("id")) is not int or body["id"] <= 0:
+            return self.send_json({"error": "消息编号不正确"}, 400)
+        text = body.get("text")
+        if not isinstance(text, str) or not 1 <= len(text.strip()) <= 200:
+            return self.send_json({"error": "请填写 1–200 字的回复"}, 400)
+        text = text.strip()
+        with lock:
+            m = next((x for x in messages if x["id"] == body["id"]), None)
+            if not m or not self.classroom_ok({}, m["class"]):
+                return self.send_json({"error": "消息不存在或大屏密钥错误"}, 403)
+            if m.get("reply"):
+                if m["reply"]["text"] != text:
+                    return self.send_json({"error": "这条消息已经回复过了"}, 409)
+                return self.send_json({"ok": True, "reply": reply_of(m)})  # 丢失响应后重试，不重复保存
+            now = time.time()
+            if m.get("kind", "call") not in REPLY_KINDS:
+                return self.send_json({"error": "这条消息不支持文字回复"}, 409)
+            if m.get("recalled"):
+                return self.send_json({"error": "老师已撤回这条消息"}, 409)
+            if m["deliver_at"] > now or not m.get("delivered_at"):
+                return self.send_json({"error": "这条消息还没有送达大屏"}, 409)
+            # 已点“收到”的消息仍可补回复，但不能因 acked 状态绕过到期时间。
+            if (m.get("expire_at") and now > m["expire_at"]) or now - m["deliver_at"] > CFG["expire_minutes"] * 60:
+                return self.send_json({"error": "这条消息已过期，不能再回复"}, 409)
+            old_ack = m.get("acked_at")
+            m["reply"] = {"text": text, "at": now}
+            m["acked_at"] = old_ack or now
+            try:
+                save_messages()
+            except OSError:
+                m.pop("reply", None)
+                m["acked_at"] = old_ack
+                return self.send_json({"error": "回复暂时没有保存成功，请重试"}, 503)
+            reply = reply_of(m)
+        self.send_json({"ok": True, "reply": reply})
+
     def api_recent(self, q=None):
         s = self.sess()
         cur_sid = self.sid()
@@ -4890,12 +5639,14 @@ class Handler(BaseHTTPRequestHandler):
         qcls = ((q or {}).get("class") or [""])[0]
         now = time.time()
         with lock:
-            all_mine = [m for m in messages if m["class"] in mine and m.get("kind") != "exam_audio"]
-            top_all = list(reversed(all_mine[-40:]))
+            # 新回复把原消息带回最近记录；同一时刻的消息仍保持原来的倒序，且过滤内部听力控场指令。
+            key = lambda m: max(m["created"], (m.get("reply") or {}).get("at", 0))
+            all_mine = [m for m in reversed(messages) if m["class"] in mine and m.get("kind") != "exam_audio"]
+            top_all = sorted(all_mine, key=key, reverse=True)[:40]
             if qcls and qcls in mine:
-                top_cls = list(reversed([m for m in all_mine if m["class"] == qcls][-40:]))
+                top_cls = sorted((m for m in all_mine if m["class"] == qcls), key=key, reverse=True)[:40]
                 seen = {m["id"] for m in top_cls}
-                active = sorted(top_cls + [m for m in top_all if m["id"] not in seen], key=lambda m: m["created"], reverse=True)
+                active = sorted(top_cls + [m for m in top_all if m["id"] not in seen], key=key, reverse=True)
             else:
                 active = top_all
             recent = []
@@ -4909,6 +5660,7 @@ class Handler(BaseHTTPRequestHandler):
                     "time": datetime.fromtimestamp(m["created"], CN).strftime("%m-%d %H:%M"),
                     "deliver": datetime.fromtimestamp(m["deliver_at"], CN).strftime("%H:%M"),
                     "status": msg_status(m, now), "kind": m.get("kind", "call"), "who": m.get("who"),
+                    "reply": reply_of(m),
                     "ack_secs": int(m["acked_at"] - (m.get("delivered_at") or m["deliver_at"])) if m.get("acked_at") else None,
                     "delivered_ago": int(now - m["delivered_at"]) if m.get("delivered_at") else None,
                 })
